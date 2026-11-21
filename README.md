@@ -54,6 +54,8 @@ enum ThemeMode { system, light, dark }
 final class AppConfig(super.builder) extends TypedConfig {
   final language = builder.define('language', 'en');
   final autoCheckUpdates = builder.define('autoCheckUpdates', true);
+  final recentProjects = builder.defineList<String>('recentProjects', const []);
+  final shortcuts = builder.defineMap<String, String>('shortcuts', {'save': 'Ctrl+S'});
 
   // If you want to organize your config into groups
   final ui = builder.group('ui', UiConfig.new);
@@ -82,12 +84,16 @@ In Dart versions prior to 3.13, because standard field initializers cannot refer
 final class AppConfig extends TypedConfig {
   final ConfigEntry<String> language;
   final ConfigEntry<bool> autoCheckUpdates;
+  final ConfigEntry<List<String>> recentProjects;
+  final ConfigEntry<Map<String, String>> shortcuts;
   final UiConfig ui;
 
   AppConfig(super.builder)
       : language = builder.define('language', 'en'),
-         autoCheckUpdates = builder.define('autoCheckUpdates', true),
-         ui = builder.group('ui', UiConfig.new);
+        autoCheckUpdates = builder.define('autoCheckUpdates', true),
+        recentProjects = builder.defineList('recentProjects', const []),
+        shortcuts = builder.defineMap('shortcuts', {'save': 'Ctrl+S'}),
+        ui = builder.group('ui', UiConfig.new);
 }
 
 // Grouped config

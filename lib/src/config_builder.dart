@@ -27,8 +27,9 @@ final class ConfigBuilder {
   /// [key] is the name of the config at the current hierarchy level.
   /// [defaultValue] is used when the config is invalid or missing from storage.
   ///
-  /// Provide [fromJson] and [toJson] for custom objects or types that need conversion to and from
-  /// JSON. Standard types (`String`, `int`, `double`, `bool`) will be handled automatically.
+  /// Provide [fromJson] and [toJson] for custom objects or types that need
+  /// conversion to and from JSON. Standard types (`String`, `int`, `double`, `bool`)
+  /// will be handled automatically.
   ConfigEntry<T> define<T>(
     String key,
     T defaultValue, {
@@ -92,6 +93,17 @@ final class ConfigBuilder {
   /// final tags = builder.defineList('tags', ['home', 'work']);
   /// ```
   ///
+  /// For lists of [Enum], pass the enum's static `.values` list to [enumValues]:
+  /// ```dart
+  /// enum DayOfWeek { monday, wednesday, friday }
+  ///
+  /// final workoutDays = builder.defineList<DayOfWeek>(
+  ///   'workoutDays',
+  ///   [DayOfWeek.monday],
+  ///   enumValues: DayOfWeek.values,
+  /// );
+  /// ```
+  ///
   /// For lists of custom objects, provide [itemFromJson] and [itemToJson]
   /// to convert each individual element:
   /// ```dart
@@ -105,33 +117,78 @@ final class ConfigBuilder {
   ConfigEntry<List<T>> defineList<T>(
     String key,
     List<T> defaultValue, {
+    Iterable<Enum>? enumValues,
     T Function(dynamic json)? itemFromJson,
     dynamic Function(T value)? itemToJson,
   }) {
+    final isEnum = <T>[] is List<Enum?>;
+
+    assert(
+      !(isEnum && enumValues == null && itemFromJson == null),
+      'enumValues must be provided when using an Enum in defineList '
+      '(e.g. enumValues: $T.values).',
+    );
+
+    final enumLookup =
+        isEnum && enumValues != null ? {for (final e in enumValues) e.name: e as T} : null;
+
+    final unmodifiableDefault = List<T>.unmodifiable(defaultValue);
+
     return define<List<T>>(
       key,
-      defaultValue,
+      unmodifiableDefault,
       fromJson: (json) {
-        if (json is! List) return defaultValue;
+        if (json is! List) return unmodifiableDefault;
         if (itemFromJson != null) {
-          return json.map(itemFromJson).toList();
+          return List.unmodifiable(json.map(itemFromJson));
         }
-        if (T == double) {
-          return json.map((e) => (e as num).toDouble()).cast<T>().toList();
+        if (enumLookup != null) {
+          final isNullable = null is T;
+          final items = <T>[];
+          for (final e in json) {
+            if (e == null) {
+              if (isNullable) items.add(null as T);
+            } else if (e is String) {
+              final parsed = enumLookup[e];
+              if (parsed != null) items.add(parsed);
+            }
+          }
+          return List.unmodifiable(items);
         }
-        return json.cast<T>().toList();
+        if (_isDouble<T>()) {
+          return List.unmodifiable(
+            json.map((e) => e == null ? null : (e as num).toDouble()).cast<T>(),
+          );
+        }
+        return List.unmodifiable(json.cast<T>());
       },
-      toJson: itemToJson != null ? (list) => list.map(itemToJson).toList() : null,
+      toJson: (itemToJson != null || isEnum)
+          ? (list) => list.map((e) {
+                if (e == null) return null;
+                if (itemToJson != null) return itemToJson(e);
+                if (e is Enum) return e.name;
+                return e;
+              }).toList()
+          : null,
     );
   }
 
-  /// Defines a map configuration entry with `String`, `int`, `double`, or `Enum` keys.
+  /// Defines a map configuration entry with `String`, `int`, `double`, or [Enum] keys.
   ///
-  /// For enum keys, pass the enum's static `.values` list to [enumValues]:
+  /// For enum keys, pass the enum's static `.values` list to [enumKeys]:
   /// ```dart
   /// final themeBrightness = builder.defineMap<ThemeMode, double>(
   ///   'themeBrightness',
   ///   {ThemeMode.dark: 0.8},
+  ///   enumKeys: ThemeMode.values,
+  /// );
+  /// ```
+  ///
+  /// For enum values, pass the enum's static `.values` list to [enumValues]:
+  /// ```dart
+  /// final userThemes = builder.defineMap<String, ThemeMode>(
+  ///   'userThemes',
+  ///   {'alice': ThemeMode.dark},
   ///   enumValues: ThemeMode.values,
   /// );
   /// ```
@@ -148,26 +205,49 @@ final class ConfigBuilder {
   ConfigEntry<Map<K, V>> defineMap<K, V>(
     String key,
     Map<K, V> defaultValue, {
+    Iterable<Enum>? enumKeys,
     Iterable<Enum>? enumValues,
     V Function(dynamic json)? valueFromJson,
     dynamic Function(V value)? valueToJson,
   }) {
+    final isEnumKey = <K>[] is List<Enum?>;
+    final isEnumValue = <V>[] is List<Enum?>;
+
     assert(
-      K == String || K == int || K == double || K == num || enumValues != null,
-      'Keys in defineMap must be String, int, double, num, or an Enum with enumValues provided.',
+      !(isEnumKey && enumKeys == null),
+      'enumKeys must be provided when using an Enum as key in defineMap '
+      '(e.g. enumKeys: $K.values).',
     );
 
-    final enumLookup = enumValues != null ? {for (final e in enumValues) e.name: e as K} : null;
+    assert(
+      isEnumKey || K == String || K == int || K == double || K == num,
+      'Keys in defineMap only support String, int, double, num, or Enum. '
+      'Got "$K" which is unsupported.',
+    );
+
+    assert(
+      !(isEnumValue && enumValues == null && valueFromJson == null),
+      'enumValues must be provided when using an Enum as value in defineMap '
+      '(e.g. enumValues: $V.values).',
+    );
+
+    final keyEnumLookup =
+        isEnumKey && enumKeys != null ? {for (final e in enumKeys) e.name: e as K} : null;
+    final valueEnumLookup =
+        isEnumValue && enumValues != null ? {for (final e in enumValues) e.name: e as V} : null;
+
+    final unmodifiableDefault = Map<K, V>.unmodifiable(defaultValue);
+    final isNullableValue = null is V;
 
     return define<Map<K, V>>(
       key,
-      defaultValue,
+      unmodifiableDefault,
       fromJson: (json) {
-        if (json is! Map) return defaultValue;
+        if (json is! Map) return unmodifiableDefault;
 
         K? parseKey(dynamic rawKey) {
           final str = rawKey.toString();
-          if (enumLookup != null) return enumLookup[str];
+          if (keyEnumLookup != null) return keyEnumLookup[str];
           if (K == String) return str as K;
           if (K == int) return int.tryParse(str) as K?;
           if (K == double) return double.tryParse(str) as K?;
@@ -175,26 +255,48 @@ final class ConfigBuilder {
           return null;
         }
 
-        V? parseValue(dynamic rawValue) {
-          if (valueFromJson != null) return valueFromJson(rawValue);
-          if (V == double && rawValue is num) return rawValue.toDouble() as V;
-          if (rawValue is V) return rawValue;
-          return null;
+        (bool, V?) parseValue(dynamic rawValue) {
+          if (rawValue == null) {
+            if (isNullableValue) return (true, null);
+            return (false, null);
+          }
+          if (valueFromJson != null) {
+            try {
+              return (true, valueFromJson(rawValue));
+            } catch (_) {
+              return (false, null);
+            }
+          }
+          if (valueEnumLookup != null && rawValue is String) {
+            final parsed = valueEnumLookup[rawValue];
+            if (parsed != null) return (true, parsed);
+            return (false, null);
+          }
+          if (_isDouble<V>() && rawValue is num) {
+            return (true, rawValue.toDouble() as V);
+          }
+          if (rawValue is V) {
+            return (true, rawValue);
+          }
+          return (false, null);
         }
 
         final result = <K, V>{};
         for (final entry in json.entries) {
           final k = parseKey(entry.key);
-          final v = parseValue(entry.value);
-          if (k != null && v != null) {
-            result[k] = v;
+          if (k == null) continue;
+
+          final (ok, v) = parseValue(entry.value);
+          if (ok) {
+            result[k] = v as V;
           }
         }
-        return result;
+        return Map.unmodifiable(result);
       },
       toJson: (map) => map.map((k, v) {
         final jsonKey = k is Enum ? k.name : k.toString();
-        final jsonValue = valueToJson != null ? valueToJson(v) : (v is Enum ? v.name : v);
+        final jsonValue =
+            v == null ? null : (valueToJson != null ? valueToJson(v) : (v is Enum ? v.name : v));
         return MapEntry(jsonKey, jsonValue);
       }),
     );
@@ -227,7 +329,7 @@ final class ConfigEntry<T> {
   /// The fallback value used when the setting is missing from storage or corrupted.
   final T defaultValue;
 
-  /// Optional converter from raw JSON values (`Map`, `List`, `String`, `num`, `bool`) to type [T].
+  /// Optional converter from raw JSON values (`Map`, `List`, `String`, `bool`) to type [T].
   @internal
   final T Function(dynamic json)? fromJson;
 
@@ -267,9 +369,13 @@ final class ConfigEntry<T> {
       }
     }
     if (keyValue is T) return keyValue;
-    if (T == double && keyValue is num) {
+
+    // At this point, the only valid case left is when T is double or double? but the value
+    // was decoded as an integer (e.g. 2 instead of 2.0), so we coerce it to double.
+    if (_isDouble<T>() && keyValue is num) {
       return keyValue.toDouble() as T;
     }
+
     return defaultValue;
   }
 
@@ -307,3 +413,21 @@ final class ConfigEntry<T> {
   @override
   String toString() => 'ConfigEntry<$T>($keyPath: $value)';
 }
+
+/// Helper to extract a runtime [Type] object for generic types.
+///
+/// In Dart syntax, nullable type literals like `double?` cannot be written
+/// directly as bare expressions (e.g. `X == double?` is a syntax error).
+/// Passing the type as a generic type argument avoids this syntax limitation.
+Type _typeOf<X>() => X;
+
+final _nullableDoubleType = _typeOf<double?>();
+
+/// Returns `true` if [X] is either `double` or `double?`.
+///
+/// In standard JSON, numbers without decimal points (e.g. `1` or `42`) are
+/// parsed by `jsonDecode` as [int]. Because Dart's [int] is not a subtype of
+/// [double] or `double?`, incoming integers must be explicitly coerced using
+/// `.toDouble()`. This helper allows checking both nullable and non-nullable
+/// double types so coercion works reliably in `define`, `defineList`, and `defineMap`.
+bool _isDouble<X>() => X == double || X == _nullableDoubleType;

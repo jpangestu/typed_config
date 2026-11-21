@@ -68,6 +68,79 @@ void main() {
         expect(boolEntry.value, equals(true));
         expect(engine.read(['appName']), equals('NewApp'));
       });
+
+      test('supports nullable scalar types (String?, int?, bool?, num?, double?)', () {
+        final strEntry = builder.define<String?>('str', null);
+        final intEntry = builder.define<int?>('intVal', null);
+        final boolEntry = builder.define<bool?>('boolVal', null);
+        final numEntry = builder.define<num?>('numVal', null);
+        final doubleEntry = builder.define<double?>('doubleVal', null);
+
+        expect(strEntry.value, isNull);
+        expect(intEntry.value, isNull);
+        expect(boolEntry.value, isNull);
+        expect(numEntry.value, isNull);
+        expect(doubleEntry.value, isNull);
+
+        strEntry.value = 'hello';
+        intEntry.value = 42;
+        boolEntry.value = true;
+        numEntry.value = 3.14;
+        doubleEntry.value = 2.5;
+
+        expect(strEntry.value, equals('hello'));
+        expect(intEntry.value, equals(42));
+        expect(boolEntry.value, equals(true));
+        expect(numEntry.value, equals(3.14));
+        expect(doubleEntry.value, equals(2.5));
+
+        strEntry.value = null;
+        intEntry.value = null;
+        boolEntry.value = null;
+        numEntry.value = null;
+        doubleEntry.value = null;
+
+        expect(strEntry.value, isNull);
+        expect(intEntry.value, isNull);
+        expect(boolEntry.value, isNull);
+        expect(numEntry.value, isNull);
+        expect(doubleEntry.value, isNull);
+      });
+
+      test('automatically coerces int to double? when stored value is an integer', () {
+        final doubleEntry = builder.define<double?>('doubleVal', null);
+        engine.write(['doubleVal'], 10); // int from JSON
+        expect(doubleEntry.value, equals(10.0));
+      });
+
+      test('falls back to defaultValue when stored value is null for non-nullable entry', () {
+        final nonNullEntry = builder.define<String>('appName', 'DefaultApp');
+        engine.write(['appName'], null);
+        expect(nonNullEntry.value, equals('DefaultApp'));
+
+        final nonNullDouble = builder.define<double>('scale', 1.0);
+        engine.write(['scale'], null);
+        expect(nonNullDouble.value, equals(1.0));
+      });
+
+      test('supports nullable custom objects with fromJson and toJson', () {
+        final coordEntry = builder.define<Coordinate?>(
+          'coord',
+          null,
+          fromJson: Coordinate.fromJson,
+          toJson: (c) => c?.toJson(),
+        );
+
+        expect(coordEntry.value, isNull);
+
+        coordEntry.value = const Coordinate(5, 10);
+        expect(coordEntry.value, equals(const Coordinate(5, 10)));
+        expect(engine.read(['coord']), equals({'x': 5, 'y': 10}));
+
+        coordEntry.value = null;
+        expect(coordEntry.value, isNull);
+        expect(engine.read(['coord']), isNull);
+      });
     });
 
     group('defineEnum', () {
@@ -101,6 +174,36 @@ void main() {
         expect(nullableTheme.value, equals(TestTheme.light));
         expect(engine.read(['theme']), equals('light'));
       });
+
+      test('supports nullable enum with non-null defaultValue and reset', () {
+        final theme = builder.defineEnum<TestTheme?>(
+          'theme',
+          TestTheme.system,
+          values: TestTheme.values,
+        );
+
+        expect(theme.value, equals(TestTheme.system));
+        expect(theme.isDefault, isTrue);
+
+        theme.value = null;
+        expect(theme.value, isNull);
+        expect(theme.isDefault, isFalse);
+        expect(engine.read(['theme']), isNull);
+
+        theme.reset();
+        expect(theme.value, equals(TestTheme.system));
+        expect(theme.isDefault, isTrue);
+      });
+
+      test('falls back to defaultValue when stored value is null for non-nullable enum', () {
+        final nonNullEnum = builder.defineEnum<TestTheme>(
+          'theme',
+          TestTheme.system,
+          values: TestTheme.values,
+        );
+        engine.write(['theme'], null);
+        expect(nonNullEnum.value, equals(TestTheme.system));
+      });
     });
 
     group('defineList', () {
@@ -113,6 +216,18 @@ void main() {
         expect(engine.read(['tags']), equals(['dart', 'flutter']));
       });
 
+      test('returns unmodifiable list that prevents in-place mutation', () {
+        final tags = builder.defineList<String>('tags', ['initial']);
+
+        // Default value is unmodifiable
+        expect(() => tags.value.add('fail'), throwsUnsupportedError);
+
+        // Value loaded from storage is also unmodifiable
+        tags.value = ['dart', 'flutter'];
+        expect(() => tags.value.add('fail'), throwsUnsupportedError);
+        expect(() => tags.value.removeAt(0), throwsUnsupportedError);
+      });
+
       test('automatically coerces List<double> elements from int/num', () {
         final listEntry = builder.defineList<double>('numbers', [0.0]);
 
@@ -120,6 +235,45 @@ void main() {
         engine.write(['numbers'], [1, 2.5, 3]);
 
         expect(listEntry.value, equals([1.0, 2.5, 3.0]));
+      });
+
+      test('supports nullable elements in List<String?> and List<int?>', () {
+        final listEntry = builder.defineList<String?>('items', [null, 'a']);
+        expect(listEntry.value, equals([null, 'a']));
+
+        engine.write(['items'], ['x', null, 'y']);
+        expect(listEntry.value, equals(['x', null, 'y']));
+      });
+
+      test('supports List<double?> coercing int elements while preserving nulls', () {
+        final listEntry = builder.defineList<double?>('numbers', [null, 0.0]);
+
+        // Simulating JSON decode of `[1, null, 2.5]`
+        engine.write(['numbers'], [1, null, 2.5]);
+
+        expect(listEntry.value, equals([1.0, null, 2.5]));
+      });
+
+      test('supports List<Coordinate?> with itemFromJson and itemToJson without throwing on null',
+          () {
+        final coords = builder.defineList<Coordinate?>(
+          'points',
+          const [null],
+          itemFromJson: (j) => j == null ? null : Coordinate.fromJson(j),
+          itemToJson: (c) => c?.toJson(),
+        );
+
+        expect(coords.value, equals([null]));
+
+        coords.value = [const Coordinate(1, 2), null];
+        expect(
+          engine.read(['points']),
+          equals([
+            {'x': 1, 'y': 2},
+            null,
+          ]),
+        );
+        expect(coords.value, equals([const Coordinate(1, 2), null]));
       });
 
       test('handles custom object lists with itemFromJson and itemToJson', () {
@@ -139,6 +293,58 @@ void main() {
           ]),
         );
         expect(coords.value, equals([const Coordinate(1, 2), const Coordinate(3, 4)]));
+      });
+
+      test('handles enum elements with enumValues', () {
+        final themes = builder.defineList<TestTheme>(
+          'themes',
+          [TestTheme.system],
+          enumValues: TestTheme.values,
+        );
+
+        expect(themes.value, equals([TestTheme.system]));
+
+        themes.value = [TestTheme.dark, TestTheme.light];
+        expect(
+          engine.read(['themes']),
+          equals(['dark', 'light']),
+        );
+
+        // Simulating reading strings from disk including an unknown enum string
+        engine.write(['themes'], ['light', 'unknown_enum', 'dark']);
+        expect(themes.value, equals([TestTheme.light, TestTheme.dark]));
+      });
+
+      test('supports List<TestTheme?> with enumValues preserving null elements', () {
+        final themes = builder.defineList<TestTheme?>(
+          'themes',
+          [null, TestTheme.system],
+          enumValues: TestTheme.values,
+        );
+
+        expect(themes.value, equals([null, TestTheme.system]));
+
+        themes.value = [TestTheme.dark, null];
+        expect(engine.read(['themes']), equals(['dark', null]));
+
+        engine.write(['themes'], [null, 'light']);
+        expect(themes.value, equals([null, TestTheme.light]));
+      });
+
+      test('asserts when enum is used in defineList without enumValues or itemFromJson', () {
+        expect(
+          () => builder.defineList<TestTheme>(
+            'themes',
+            [TestTheme.system],
+          ),
+          throwsA(
+            isA<AssertionError>().having(
+              (e) => e.message,
+              'message',
+              contains('enumValues must be provided'),
+            ),
+          ),
+        );
       });
 
       test('falls back to defaultValue when stored value is not a list', () {
@@ -163,6 +369,22 @@ void main() {
           engine.read(['shortcuts']),
           equals({'save': 'Ctrl+Shift+S', 'quit': 'Ctrl+Q'}),
         );
+      });
+
+      test('returns unmodifiable map that prevents in-place mutation', () {
+        final shortcuts = builder.defineMap<String, String>(
+          'shortcuts',
+          {'save': 'Ctrl+S'},
+        );
+
+        // Default value is unmodifiable
+        expect(() => shortcuts.value['new'] = 'val', throwsUnsupportedError);
+        expect(() => shortcuts.value.remove('save'), throwsUnsupportedError);
+
+        // Value loaded from storage is also unmodifiable
+        shortcuts.value = {'save': 'Ctrl+S', 'quit': 'Ctrl+Q'};
+        expect(() => shortcuts.value['new'] = 'val', throwsUnsupportedError);
+        expect(() => shortcuts.value.remove('save'), throwsUnsupportedError);
       });
 
       test('handles int keys automatically', () {
@@ -192,11 +414,11 @@ void main() {
         expect(speeds.value, equals({1.5: 2.0, 2.0: 2.5}));
       });
 
-      test('handles enum keys with enumValues', () {
+      test('handles enum keys with enumKeys', () {
         final themeScales = builder.defineMap<TestTheme, double>(
           'themeScales',
           {TestTheme.system: 1.0},
-          enumValues: TestTheme.values,
+          enumKeys: TestTheme.values,
         );
 
         expect(themeScales.value, equals({TestTheme.system: 1.0}));
@@ -210,6 +432,100 @@ void main() {
         // Simulating reading from disk
         engine.write(['themeScales'], {'system': 1.2});
         expect(themeScales.value, equals({TestTheme.system: 1.2}));
+      });
+
+      test('handles enum values with enumValues', () {
+        final userThemes = builder.defineMap<String, TestTheme>(
+          'userThemes',
+          {'alice': TestTheme.system},
+          enumValues: TestTheme.values,
+        );
+
+        expect(userThemes.value, equals({'alice': TestTheme.system}));
+
+        userThemes.value = {'alice': TestTheme.dark, 'bob': TestTheme.light};
+        expect(
+          engine.read(['userThemes']),
+          equals({'alice': 'dark', 'bob': 'light'}),
+        );
+
+        // Simulating reading string from disk
+        engine.write(['userThemes'], {'alice': 'light'});
+        expect(userThemes.value, equals({'alice': TestTheme.light}));
+      });
+
+      test('handles nullable values and preserves null entries', () {
+        final avatars = builder.defineMap<String, String?>(
+          'avatars',
+          {'alice': null, 'bob': 'bob.png'},
+        );
+
+        expect(avatars.value, equals({'alice': null, 'bob': 'bob.png'}));
+
+        engine.write(['avatars'], {'alice': null, 'bob': 'new_bob.png'});
+        expect(avatars.value, equals({'alice': null, 'bob': 'new_bob.png'}));
+      });
+
+      test('handles Map with double? values coercing int while preserving nulls', () {
+        final map = builder.defineMap<String, double?>(
+          'scores',
+          {'alice': null, 'bob': 1.0},
+        );
+
+        expect(map.value, equals({'alice': null, 'bob': 1.0}));
+
+        engine.write(['scores'], {'alice': null, 'bob': 2, 'charlie': 3.5});
+        expect(map.value, equals({'alice': null, 'bob': 2.0, 'charlie': 3.5}));
+      });
+
+      test('handles Map with nullable enum values preserving nulls', () {
+        final userThemes = builder.defineMap<String, TestTheme?>(
+          'userThemes',
+          {'alice': null, 'bob': TestTheme.system},
+          enumValues: TestTheme.values,
+        );
+
+        expect(userThemes.value, equals({'alice': null, 'bob': TestTheme.system}));
+
+        userThemes.value = {'alice': null, 'bob': TestTheme.dark};
+        expect(
+          engine.read(['userThemes']),
+          equals({'alice': null, 'bob': 'dark'}),
+        );
+
+        engine.write(['userThemes'], {'alice': 'light', 'bob': null});
+        expect(userThemes.value, equals({'alice': TestTheme.light, 'bob': null}));
+      });
+
+      test('handles Map with nullable custom object values preserving nulls', () {
+        final coords = builder.defineMap<String, Coordinate?>(
+          'positions',
+          {'origin': null, 'target': const Coordinate(0, 0)},
+          valueFromJson: Coordinate.fromJson,
+          valueToJson: (c) => c?.toJson(),
+        );
+
+        expect(coords.value, equals({'origin': null, 'target': const Coordinate(0, 0)}));
+
+        coords.value = {'origin': null, 'target': const Coordinate(10, 20)};
+        expect(
+          engine.read(['positions']),
+          equals({
+            'origin': null,
+            'target': {'x': 10, 'y': 20},
+          }),
+        );
+        expect(coords.value, equals({'origin': null, 'target': const Coordinate(10, 20)}));
+      });
+
+      test('drops null values when map value type is non-nullable', () {
+        final counts = builder.defineMap<String, int>(
+          'counts',
+          {'default': 1},
+        );
+
+        engine.write(['counts'], {'a': null, 'b': 42});
+        expect(counts.value, equals({'b': 42}));
       });
 
       test('handles custom object values with valueFromJson and valueToJson', () {
@@ -242,13 +558,51 @@ void main() {
         expect(shortcuts.value, equals({'save': 'Ctrl+S'}));
       });
 
-      test('asserts when unsupported key type is used without enumValues', () {
+      test('asserts when enum is used as key without enumKeys', () {
+        expect(
+          () => builder.defineMap<TestTheme, String>(
+            'themeSettings',
+            {},
+          ),
+          throwsA(
+            isA<AssertionError>().having(
+              (e) => e.message,
+              'message',
+              contains('enumKeys must be provided'),
+            ),
+          ),
+        );
+      });
+
+      test('asserts when enum is used as value without enumValues or valueFromJson', () {
+        expect(
+          () => builder.defineMap<String, TestTheme>(
+            'themeSettings',
+            {},
+          ),
+          throwsA(
+            isA<AssertionError>().having(
+              (e) => e.message,
+              'message',
+              contains('enumValues must be provided'),
+            ),
+          ),
+        );
+      });
+
+      test('asserts when unsupported key type is used', () {
         expect(
           () => builder.defineMap<Coordinate, String>(
             'invalid',
             {},
           ),
-          throwsA(isA<AssertionError>()),
+          throwsA(
+            isA<AssertionError>().having(
+              (e) => e.message,
+              'message',
+              contains('only support String, int, double, num, or Enum'),
+            ),
+          ),
         );
       });
     });

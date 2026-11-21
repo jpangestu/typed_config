@@ -44,7 +44,7 @@ final class UiConfig(super.builder) extends TypedConfig {
 
 /// Main application configuration.
 final class AppConfig(super.builder) extends TypedConfig {
-  // (String, bool, int, double)
+  // (String, bool, int, double) configs
   final language = builder.define('language', 'en');
   final autoCheckUpdates = builder.define('autoCheckUpdates', true);
 
@@ -56,14 +56,11 @@ final class AppConfig(super.builder) extends TypedConfig {
     toJson: (size) => size.toJson(),
   );
 
-  // List of (String, bool, int, double)
-  final recentFiles = builder.defineList<String>('recentFiles', const []);
+  // List config
+  final recentFiles = builder.defineList('recentFiles', const []);
 
-  // Map of key-value pairs (e.g. keyboard shortcuts)
-  final shortcuts = builder.defineMap<String, String>('shortcuts', {
-    'save': 'Ctrl+S',
-    'quit': 'Ctrl+Q',
-  });
+  // Map config
+  final shortcuts = builder.defineMap('shortcuts', {'save': 'Ctrl+S', 'quit': 'Ctrl+Q'});
 
   // Nested config group
   final ui = builder.group('ui', UiConfig.new);
