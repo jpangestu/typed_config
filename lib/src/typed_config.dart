@@ -53,7 +53,7 @@ abstract base class TypedConfig {
   /// before being atomically saved to disk.
   ///
   /// Set [watchConfigFile] to `true` to watch [configFile] for external disk modifications.
-  /// When get edited, updates are reloaded into memory, and reactive [ConfigEntry.changes] streams
+  /// When edited, updates are reloaded into memory, and reactive [ConfigEntry.changes] streams
   /// fire automatically.
   static Future<T> initialize<T extends TypedConfig>({
     required File configFile,

@@ -1,3 +1,9 @@
+## 0.2.5
+
+- Add `builder.defineMap()` for Map config support.
+- Add enum support for lists via `enumValues` parameter in `builder.defineList()`.
+- Change return type to unmodifiable for `defineList()`.
+
 ## 0.2.4
 
 - Added `watchConfigFile` option to `TypedConfig.initialize()` to automatically detect external disk modifications and reload changes into memory.

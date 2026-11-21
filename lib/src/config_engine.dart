@@ -121,7 +121,7 @@ final class ConfigEngine {
   /// Direct reference to the raw in-memory configuration map.
   Map<String, dynamic> get raw => _inMemoryCache;
 
-  /// Write default value for [keyPath] if [saveDefaultValue] is true cache it to [allEntriesDefaultValue].
+  /// Write default value for [keyPath] if [saveDefaultValue] is true, cache it to [allEntriesDefaultValue].
   void writeDefault(List<String> keyPath, dynamic encodedDefault) {
     if (!saveDefaultValue || keyPath.isEmpty) return;
 
@@ -165,7 +165,7 @@ final class ConfigEngine {
     }
   }
 
-  /// Reset all entry to defaults if [saveDefaultValue] is true or clears it if not.
+  /// Reset all entries to defaults if [saveDefaultValue] is true or clears it if not.
   void resetAll() {
     _inMemoryCache.clear();
 
