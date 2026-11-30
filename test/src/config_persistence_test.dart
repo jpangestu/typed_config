@@ -453,7 +453,11 @@ void main() {
         }
 
         try {
-          await config.flush();
+          if (Platform.isWindows) {
+            await expectLater(config.flush(), throwsA(isA<FileSystemException>()));
+          } else {
+            await config.flush();
+          }
         } finally {
           await lockedRaf?.close();
         }

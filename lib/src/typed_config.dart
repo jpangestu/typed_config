@@ -1,5 +1,5 @@
 import 'dart:convert';
-import 'dart:io' show File, FileSystemException;
+import 'dart:io' show File, FileSystemException, PathNotFoundException;
 
 import 'package:meta/meta.dart';
 import 'package:typed_config/src/config_builder.dart';
@@ -96,32 +96,58 @@ abstract base class TypedConfig {
     }
 
     var inMemoryCache = <String, dynamic>{};
-    final isFileExist = await configFile.exists();
+    var isFileExist = true;
+    List<int>? rawBytes;
 
-    // Load configs from configFile to inMemoryCache
-    if (isFileExist) {
+    // Retry briefly to handle transient file lock contention (especially on Windows)
+    for (int attempt = 0; attempt < 3; attempt++) {
       try {
-        final rawJson = await configFile.readAsString();
+        rawBytes = await configFile.readAsBytes();
+        break;
+      } on PathNotFoundException {
+        isFileExist = false;
+        onLog?.call('[typed_config] Config file not found. Starting with defaults.');
+        break;
+      } on FileSystemException catch (e, s) {
+        if (attempt == 2) {
+          onLog?.call('[typed_config] Failed to read ${configFile.path}: $e');
+          onError?.call(e, s);
+          rethrow;
+        }
+        await Future<void>.delayed(const Duration(milliseconds: 30));
+      }
+    }
+
+    if (rawBytes != null) {
+      try {
+        var rawJson = utf8.decode(rawBytes);
+        // Edge case: remove utf-8 BOM (Byte Order Mark)
+        if (rawJson.startsWith('\uFEFF')) {
+          rawJson = rawJson.substring(1);
+        }
+
         final decodedJson = jsonDecode(rawJson);
 
         if (decodedJson is Map<String, dynamic>) {
           inMemoryCache = decodedJson;
           onLog?.call('[typed_config] Loaded configuration from ${configFile.path}');
         } else {
-          onLog?.call('[typed_config] File content is not a JSON object. Starting with defaults.');
+          onLog?.call(
+            '[typed_config] File content is not a JSON object. Starting with defaults.',
+          );
           await _quarantineFile(configFile, onLog: onLog, onError: onError);
           onError?.call(
             const FormatException('Config file content is not a JSON object.'),
             StackTrace.current,
           );
         }
-      } catch (e, s) {
-        onLog?.call('[typed_config] Failed to read ${configFile.path}. Starting with defaults.');
+      } on FormatException catch (e, s) {
+        onLog?.call(
+          '[typed_config] Corrupted config file ${configFile.path}. Starting with defaults.',
+        );
         await _quarantineFile(configFile, onLog: onLog, onError: onError);
         onError?.call(e, s);
       }
-    } else {
-      onLog?.call('[typed_config] Config file not found. Starting with defaults.');
     }
 
     final engine = ConfigEngine(
@@ -226,25 +252,6 @@ abstract base class TypedConfig {
   }) async {
     if (!await configFile.exists()) return;
 
-    // Delete any older .corrupt file for this specific config file so only 1 exists
-    try {
-      final dir = configFile.absolute.parent;
-      if (await dir.exists()) {
-        final targetPath = normalizeFilePath(configFile.path);
-        final prefix = '$targetPath.';
-
-        await for (final entity in dir.list()) {
-          if (entity is! File) continue;
-          final entityPath = normalizeFilePath(entity.path);
-          if (entityPath.startsWith(prefix) && entityPath.endsWith('.corrupt')) {
-            try {
-              await entity.delete();
-            } catch (_) {}
-          }
-        }
-      }
-    } catch (_) {}
-
     final now = DateTime.now();
     String pad(int n) => n.toString().padLeft(2, '0');
     final timestamp =
@@ -257,13 +264,37 @@ abstract base class TypedConfig {
       } on FileSystemException {
         // Fallback for file lock contention (especially on Windows)
         await configFile.copy(corruptFile.path);
-        await configFile.delete();
+        try {
+          await configFile.delete();
+        } catch (_) {}
       }
       onLog?.call('[typed_config] Quarantined corrupted config file to ${corruptFile.path}');
     } catch (e, s) {
       onLog?.call('[typed_config] Failed to quarantine corrupt config file: $e');
       onError?.call(e, s);
+      return;
     }
+
+    // Delete any older .corrupt file for this specific config file so only 1 exists
+    try {
+      final dir = configFile.absolute.parent;
+      if (await dir.exists()) {
+        final targetPath = normalizeFilePath(configFile.path);
+        final prefix = '$targetPath.';
+        final newCorruptPath = normalizeFilePath(corruptFile.path);
+
+        await for (final entity in dir.list()) {
+          if (entity is! File) continue;
+          final entityPath = normalizeFilePath(entity.path);
+          if (entityPath == newCorruptPath) continue;
+          if (entityPath.startsWith(prefix) && entityPath.endsWith('.corrupt')) {
+            try {
+              await entity.delete();
+            } catch (_) {}
+          }
+        }
+      }
+    } catch (_) {}
   }
 
   static void _runMigrations({

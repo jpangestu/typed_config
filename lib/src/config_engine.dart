@@ -30,11 +30,12 @@ final class ConfigEngine {
   bool _isDisposed = false;
 
   bool get _isCacheNeedsSave => _writeRevision != _flushedRevision;
-  bool get _isFlushing => _activeFlush != null;
 
   // External file watcher
   StreamSubscription<FileSystemEvent>? _configFileWatcherSub;
   Timer? _configFileReloadTimer;
+  bool _isReloading = false;
+  bool _reloadPending = false;
 
   ConfigEngine({
     File? storedConfigFile,
@@ -71,6 +72,7 @@ final class ConfigEngine {
   void write(List<String> keyPath, dynamic value) {
     if (keyPath.isEmpty) return;
 
+    final copiedValue = _deepCopy(value);
     Map<String, dynamic> currentCache = _inMemoryCache;
 
     // Create new map if not exist
@@ -94,11 +96,11 @@ final class ConfigEngine {
 
     // Return if new value == old value
     if (currentCache.containsKey(keyPath.last) &&
-        const DeepCollectionEquality().equals(currentCache[keyPath.last], value)) {
+        const DeepCollectionEquality().equals(currentCache[keyPath.last], copiedValue)) {
       return;
     }
 
-    currentCache[keyPath.last] = _deepCopy(value);
+    currentCache[keyPath.last] = copiedValue;
     _writeRevision++;
     if (_changeController.isClosed == false) {
       _changeController.add(keyPath);
@@ -108,15 +110,17 @@ final class ConfigEngine {
 
   /// Ensures that [key] is the very first entry in the root JSON map with [value].
   void writeFirst(String key, dynamic value) {
+    final copiedValue = _deepCopy(value);
+
     // If it's already the first key and has the exact value, nothing to do
     if (_inMemoryCache.keys.isNotEmpty && _inMemoryCache.keys.first == key) {
-      if (const DeepCollectionEquality().equals(_inMemoryCache[key], value)) return;
-      _inMemoryCache[key] = _deepCopy(value);
+      if (const DeepCollectionEquality().equals(_inMemoryCache[key], copiedValue)) return;
+      _inMemoryCache[key] = copiedValue;
     } else {
       // Rebuild the map with [key] as the first entry
       final remaining = Map<String, dynamic>.from(_inMemoryCache)..remove(key);
       _inMemoryCache.clear();
-      _inMemoryCache[key] = _deepCopy(value);
+      _inMemoryCache[key] = copiedValue;
       _inMemoryCache.addAll(remaining);
     }
 
@@ -134,6 +138,7 @@ final class ConfigEngine {
   void writeDefault(List<String> keyPath, dynamic encodedDefault) {
     if (!saveDefaultValue || keyPath.isEmpty) return;
 
+    final copiedDefault = _deepCopy(encodedDefault);
     Map<String, dynamic> currentCache = _allEntryDefaultCache;
 
     for (int i = 0; i < keyPath.length - 1; i++) {
@@ -147,10 +152,10 @@ final class ConfigEngine {
         currentCache = newMap;
       }
     }
-    currentCache[keyPath.last] = _deepCopy(encodedDefault);
+    currentCache[keyPath.last] = copiedDefault;
 
     if (saveDefaultValue && !containsKey(keyPath)) {
-      write(keyPath, encodedDefault);
+      write(keyPath, copiedDefault);
     }
   }
 
@@ -274,51 +279,93 @@ final class ConfigEngine {
           isTarget = isTargetFile(event.destination!);
         }
 
-        // Ignore unrelated files or events triggered by internal flushes
-        if (!isTarget || _isFlushing) return;
+        if (!isTarget) return;
 
         _configFileReloadTimer?.cancel();
         _configFileReloadTimer = Timer(debounceDuration, _handleExternalFileChange);
       },
-      onError: (Object error, StackTrace stackTrace) => onError?.call(error, stackTrace),
+      onError: (Object error, StackTrace stackTrace) {
+        _log('File watcher error: $error');
+        onError?.call(error, stackTrace);
+      },
     );
   }
 
   Future<void> _handleExternalFileChange() async {
     final configFile = _storedConfigFile;
-    if (_isDisposed || _isFlushing || configFile == null) return;
+    if (_isDisposed || configFile == null) return;
 
-    String? content;
+    if (_isReloading) {
+      _reloadPending = true;
+      return;
+    }
+
+    _isReloading = true;
+    try {
+      do {
+        _reloadPending = false;
+        await _reloadFromDisk(configFile);
+      } while (_reloadPending && !_isDisposed);
+    } finally {
+      _isReloading = false;
+    }
+  }
+
+  Future<void> _reloadFromDisk(File configFile) async {
+    if (_isDisposed) return;
+
+    // Wait for any in-flight internal flush to complete.
+    while (_activeFlush != null) {
+      await _activeFlush!.catchError((Object _) {});
+      if (_isDisposed) return;
+    }
+
+    List<int>? rawBytes;
     // Retry briefly to handle transient file lock contention (common on Windows during editor saves)
     for (int attempt = 0; attempt < 3; attempt++) {
       try {
-        if (!await configFile.exists()) return;
-        content = await configFile.readAsString();
+        rawBytes = await configFile.readAsBytes();
         break;
-      } on FileSystemException {
-        if (attempt == 2) return;
+      } on PathNotFoundException {
+        return;
+      } on FileSystemException catch (e, s) {
+        if (attempt == 2) {
+          if (!_isDisposed) {
+            _log('Failed to read ${configFile.path} after external change: $e');
+            onError?.call(e, s);
+          }
+          return;
+        }
         await Future<void>.delayed(const Duration(milliseconds: 30));
+        if (_isDisposed) return;
       }
     }
 
-    if (_isDisposed || _isFlushing) return;
+    if (_isDisposed || rawBytes == null) return;
 
-    // Echo prevention: ignore if file content matches what we last flushed
-    if (content == null || content == _lastFlushedContent) return;
+    // If an internal flush started while reading, defer and re-check once it completes.
+    if (_activeFlush != null) {
+      _reloadPending = true;
+      return;
+    }
 
+    final String content;
     final dynamic decoded;
     try {
+      content = utf8.decode(rawBytes);
+      // Echo prevention: ignore if file content matches what we last flushed
+      if (content == _lastFlushedContent) return;
       decoded = jsonDecode(content);
-    } catch (e, s) {
+    } on FormatException catch (e, s) {
+      _log('Failed to parse ${configFile.path} after external change: $e');
       onError?.call(e, s);
       return;
     }
 
     if (decoded is! Map<String, dynamic>) {
-      onError?.call(
-        const FormatException('Config file content is not a JSON object.'),
-        StackTrace.current,
-      );
+      const error = FormatException('Config file content is not a JSON object.');
+      _log('Failed to reload ${configFile.path}: ${error.message}');
+      onError?.call(error, StackTrace.current);
       return;
     }
 
@@ -344,7 +391,11 @@ final class ConfigEngine {
     if (_storedConfigFile == null || _isDisposed) return;
 
     _debouncedTimer?.cancel();
-    _debouncedTimer = Timer(debounceDuration, flush);
+    _debouncedTimer = Timer(debounceDuration, () {
+      // Errors are logged and forwarded to onError inside flush(); absorb here
+      // so background debounced saves never surface as unhandled errors.
+      flush().catchError((Object _) {});
+    });
   }
 
   /// Persists pending in-memory configuration changes to disk immediately.
@@ -352,25 +403,36 @@ final class ConfigEngine {
   /// Cancels any active debounce timer and atomically writes the in-memory cache. If a flush is
   /// already in flight, awaits its completion (including any writes made before this call).
   /// Does nothing if there are no unsaved changes or if running via `TypedConfig.inMemory()`.
-  Future<void> flush() async {
-    if (_storedConfigFile == null || _isDisposed) return;
+  ///
+  /// Retries briefly on transient [FileSystemException]s before logging, reporting to [onError],
+  /// and rethrowing the error.
+  Future<void> flush() {
+    if (_storedConfigFile == null || _isDisposed) return Future<void>.value();
     if (_activeFlush != null) return _activeFlush!;
-    if (!_isCacheNeedsSave) return;
+    if (!_isCacheNeedsSave) return Future<void>.value();
 
-    // Manual Future for the flush loop.
-    final completer = Completer<void>();
-    _activeFlush = completer.future;
-    final tempConfig = File('${_storedConfigFile.path}.tmp');
+    final future = _performFlush(_storedConfigFile);
+    _activeFlush = future;
+    return future;
+  }
+
+  Future<void> _performFlush(File configFile) async {
+    const retryDelays = [
+      Duration(milliseconds: 30),
+      Duration(milliseconds: 100),
+      Duration(milliseconds: 200),
+    ];
+    final tempConfig = File('${configFile.path}.tmp');
+    var retryAttempt = 0;
 
     try {
-      // The Flush Loop
       // Loop until disk catches up with all writes (including ones arriving mid-I/O).
       while (_isCacheNeedsSave && !_isDisposed) {
         _debouncedTimer?.cancel();
 
         try {
-          if (await _storedConfigFile.parent.exists() == false) {
-            await _storedConfigFile.parent.create(recursive: true);
+          if (await configFile.parent.exists() == false) {
+            await configFile.parent.create(recursive: true);
           }
 
           if (_isDisposed) return;
@@ -389,33 +451,55 @@ final class ConfigEngine {
           }
 
           try {
-            await tempConfig.rename(_storedConfigFile.path);
+            tempConfig.renameSync(configFile.path);
           } on FileSystemException {
-            await tempConfig.copy(_storedConfigFile.path);
-            await tempConfig.delete();
+            tempConfig.copySync(configFile.path);
+            try {
+              tempConfig.deleteSync();
+            } catch (_) {}
           }
 
           // Only mark up to the snapshotted revision; newer writes trigger another pass.
           _flushedRevision = targetRevision;
           _lastFlushedContent = encodedCache;
-          _log('Saved configuration to ${_storedConfigFile.path}');
+          retryAttempt = 0;
+          _log('Saved configuration to ${configFile.path}');
+        } on FileSystemException catch (e, s) {
+          try {
+            if (await tempConfig.exists()) await tempConfig.delete();
+          } catch (_) {}
+
+          if (_isDisposed) return;
+
+          if (retryAttempt < retryDelays.length) {
+            final delay = retryDelays[retryAttempt++];
+            await Future<void>.delayed(delay);
+            continue;
+          }
+
+          _log('Failed to save configuration to ${configFile.path}: $e');
+          onError?.call(e, s);
+          rethrow;
         } catch (e, s) {
           try {
             if (await tempConfig.exists()) await tempConfig.delete();
           } catch (_) {}
+
+          if (_isDisposed) return;
+
+          _log('Failed to save configuration to ${configFile.path}: $e');
           onError?.call(e, s);
-          // Stop looping on I/O error (e.g. file lock); cache stays dirty for a later retry.
-          break;
+          rethrow;
         }
       }
     } finally {
       _activeFlush = null;
-      completer.complete();
     }
   }
 
   void dispose({bool flush = true}) {
     _isDisposed = true;
+    _reloadPending = false;
     _configFileReloadTimer?.cancel();
     _configFileReloadTimer = null;
     _configFileWatcherSub?.cancel();
@@ -438,7 +522,9 @@ final class ConfigEngine {
           tempConfig.renameSync(_storedConfigFile.path);
         } on FileSystemException {
           tempConfig.copySync(_storedConfigFile.path);
-          tempConfig.deleteSync();
+          try {
+            tempConfig.deleteSync();
+          } catch (_) {}
         }
 
         _flushedRevision = _writeRevision;
@@ -448,6 +534,7 @@ final class ConfigEngine {
         try {
           if (tempConfig.existsSync()) tempConfig.deleteSync();
         } catch (_) {}
+        _log('Failed to save configuration on dispose: $e');
         onError?.call(e, s);
       }
     }
@@ -456,16 +543,40 @@ final class ConfigEngine {
 
 /// Normalizes a file path for reliable cross-platform comparison.
 ///
-/// Collapses `.`, `..`, mixed separators, and duplicate slashes, and lowercases
-/// on Windows where file system paths are case-insensitive.
+/// Resolves symlinks on the parent directory (when it exists), collapses `.`, `..`,
+/// mixed separators, and duplicate slashes, and lowercases on Windows where file
+/// system paths are case-insensitive.
 @internal
 String normalizeFilePath(String path) {
-  final normalized = Uri.file(File(path).absolute.path).normalizePath().toFilePath();
+  final preNormalized = Uri.file(File(path).absolute.path).normalizePath().toFilePath();
+  final file = File(preNormalized);
+
+  String resolved;
+  try {
+    final resolvedParent = file.parent.resolveSymbolicLinksSync();
+    final fileName = file.uri.pathSegments.lastWhere(
+      (segment) => segment.isNotEmpty,
+      orElse: () => '',
+    );
+    final separator =
+        resolvedParent.endsWith('/') || resolvedParent.endsWith('\\') ? '' : Platform.pathSeparator;
+    resolved = fileName.isEmpty ? resolvedParent : '$resolvedParent$separator$fileName';
+  } on FileSystemException {
+    resolved = preNormalized;
+  }
+
+  final normalized = Uri.file(resolved).normalizePath().toFilePath();
   return Platform.isWindows ? normalized.toLowerCase() : normalized;
 }
 
 /// Recursively copies [Map] and [List] structures so external mutations cannot alias cached data.
+///
+/// Throws an [ArgumentError] if a non-finite [double] (`NaN`, `Infinity`, `-Infinity`) is
+/// encountered, since non-finite numbers cannot be encoded as JSON.
 dynamic _deepCopy(dynamic value) {
+  if (value is double && !value.isFinite) {
+    throw ArgumentError.value(value, 'value', 'Non-finite double values cannot be stored in JSON.');
+  }
   if (value is Map) {
     return {for (final e in value.entries) e.key.toString(): _deepCopy(e.value)};
   }
