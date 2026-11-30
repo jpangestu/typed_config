@@ -331,14 +331,16 @@ void main() {
         expect(themes.value, equals([null, TestTheme.light]));
       });
 
-      test('asserts when enum is used in defineList without enumValues or itemFromJson', () {
+      test(
+          'throws ArgumentError when enum is used in defineList without enumValues or itemFromJson',
+          () {
         expect(
           () => builder.defineList<TestTheme>(
             'themes',
             [TestTheme.system],
           ),
           throwsA(
-            isA<AssertionError>().having(
+            isA<ArgumentError>().having(
               (e) => e.message,
               'message',
               contains('enumValues must be provided'),
@@ -558,14 +560,14 @@ void main() {
         expect(shortcuts.value, equals({'save': 'Ctrl+S'}));
       });
 
-      test('asserts when enum is used as key without enumKeys', () {
+      test('throws ArgumentError when enum is used as key without enumKeys', () {
         expect(
           () => builder.defineMap<TestTheme, String>(
             'themeSettings',
             {},
           ),
           throwsA(
-            isA<AssertionError>().having(
+            isA<ArgumentError>().having(
               (e) => e.message,
               'message',
               contains('enumKeys must be provided'),
@@ -574,14 +576,15 @@ void main() {
         );
       });
 
-      test('asserts when enum is used as value without enumValues or valueFromJson', () {
+      test('throws ArgumentError when enum is used as value without enumValues or valueFromJson',
+          () {
         expect(
           () => builder.defineMap<String, TestTheme>(
             'themeSettings',
             {},
           ),
           throwsA(
-            isA<AssertionError>().having(
+            isA<ArgumentError>().having(
               (e) => e.message,
               'message',
               contains('enumValues must be provided'),
@@ -590,14 +593,14 @@ void main() {
         );
       });
 
-      test('asserts when unsupported key type is used', () {
+      test('throws ArgumentError when unsupported key type is used', () {
         expect(
           () => builder.defineMap<Coordinate, String>(
             'invalid',
             {},
           ),
           throwsA(
-            isA<AssertionError>().having(
+            isA<ArgumentError>().having(
               (e) => e.message,
               'message',
               contains('only support String, int, double, num, or Enum'),

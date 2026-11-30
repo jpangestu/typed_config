@@ -27,6 +27,14 @@ final class const WindowSize(final int width, final int height) {
   Map<String, dynamic> toJson() => {'width': width, 'height': height};
 
   @override
+  bool operator ==(Object other) =>
+      identical(this, other) ||
+      other is WindowSize && width == other.width && height == other.height;
+
+  @override
+  int get hashCode => Object.hash(width, height);
+
+  @override
   String toString() => '${width}x$height';
 }
 
@@ -57,7 +65,7 @@ final class AppConfig(super.builder) extends TypedConfig {
   );
 
   // List config
-  final recentFiles = builder.defineList('recentFiles', const []);
+  final recentFiles = builder.defineList<String>('recentFiles', const <String>[]);
 
   // Map config
   final shortcuts = builder.defineMap('shortcuts', {'save': 'Ctrl+S', 'quit': 'Ctrl+Q'});

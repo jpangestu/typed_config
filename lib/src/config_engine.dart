@@ -256,7 +256,7 @@ final class ConfigEngine {
   /// file save (safe saves) performed by modern text editors.
   void watchConfigFile({Duration debounceDuration = const Duration(milliseconds: 100)}) {
     final configFile = _storedConfigFile;
-    if (configFile == null || _configFileWatcherSub != null) return;
+    if (_isDisposed || configFile == null || _configFileWatcherSub != null) return;
 
     final parentDir = configFile.parent;
     if (!parentDir.existsSync()) {
@@ -286,7 +286,7 @@ final class ConfigEngine {
 
   Future<void> _handleExternalFileChange() async {
     final configFile = _storedConfigFile;
-    if (_isFlushing || configFile == null) return;
+    if (_isDisposed || _isFlushing || configFile == null) return;
 
     String? content;
     // Retry briefly to handle transient file lock contention (common on Windows during editor saves)
@@ -300,6 +300,8 @@ final class ConfigEngine {
         await Future<void>.delayed(const Duration(milliseconds: 30));
       }
     }
+
+    if (_isDisposed || _isFlushing) return;
 
     // Echo prevention: ignore if file content matches what we last flushed
     if (content == null || content == _lastFlushedContent) return;
@@ -339,7 +341,7 @@ final class ConfigEngine {
   }
 
   void _debouncedSave() {
-    if (_storedConfigFile == null) return;
+    if (_storedConfigFile == null || _isDisposed) return;
 
     _debouncedTimer?.cancel();
     _debouncedTimer = Timer(debounceDuration, flush);
@@ -415,23 +417,37 @@ final class ConfigEngine {
   void dispose({bool flush = true}) {
     _isDisposed = true;
     _configFileReloadTimer?.cancel();
+    _configFileReloadTimer = null;
     _configFileWatcherSub?.cancel();
+    _configFileWatcherSub = null;
     _debouncedTimer?.cancel();
+    _debouncedTimer = null;
     _changeController.close();
 
     if (flush && _storedConfigFile != null && _isCacheNeedsSave) {
+      final tempConfig = File('${_storedConfigFile.path}.dispose.tmp');
       try {
         if (_storedConfigFile.parent.existsSync() == false) {
           _storedConfigFile.parent.createSync(recursive: true);
         }
 
         final encodedCache = const JsonEncoder.withIndent('  ').convert(_inMemoryCache);
-        _storedConfigFile.writeAsStringSync(encodedCache, flush: true);
+        tempConfig.writeAsStringSync(encodedCache, flush: true);
+
+        try {
+          tempConfig.renameSync(_storedConfigFile.path);
+        } on FileSystemException {
+          tempConfig.copySync(_storedConfigFile.path);
+          tempConfig.deleteSync();
+        }
 
         _flushedRevision = _writeRevision;
         _lastFlushedContent = encodedCache;
         _log('Synchronously saved configuration on dispose.');
       } catch (e, s) {
+        try {
+          if (tempConfig.existsSync()) tempConfig.deleteSync();
+        } catch (_) {}
         onError?.call(e, s);
       }
     }

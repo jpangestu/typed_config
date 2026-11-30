@@ -1,4 +1,5 @@
 import 'package:collection/collection.dart';
+import 'package:meta/meta.dart';
 import 'package:typed_config/src/config_engine.dart';
 
 /// Function signature for schema migration handlers.
@@ -11,17 +12,18 @@ typedef MigrationHandler = void Function(ConfigMigrator migrator);
 final class ConfigMigrator {
   final ConfigEngine _configEngine;
 
-  /// The original schema version the configuration file was loaded with, or `null` if unversioned.
-  final int? fromVersion;
+  /// The schema version this migration step is upgrading from.
+  final int fromVersion;
 
-  /// The target schema version being migrated to.
-  final int? toVersion;
+  /// The target schema version this migration step is upgrading to.
+  final int toVersion;
 
   /// Creates a [ConfigMigrator] backed by [configEngine].
+  @internal
   ConfigMigrator({
     required ConfigEngine configEngine,
-    this.fromVersion,
-    this.toVersion,
+    required this.fromVersion,
+    required this.toVersion,
   }) : _configEngine = configEngine;
 
   /// The underlying raw in-memory JSON configuration map.

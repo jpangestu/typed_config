@@ -71,18 +71,20 @@ final class ConfigBuilder {
   ConfigEntry<E> defineEnum<E extends Enum?>(
     String key,
     E defaultValue, {
-    required Iterable<Enum> values,
+    required Iterable<E> values,
   }) {
     final lookupTable = <String, E>{};
     for (final enumValue in values) {
-      lookupTable[enumValue.name] = enumValue as E;
+      if (enumValue != null) {
+        lookupTable[enumValue.name] = enumValue;
+      }
     }
 
     return define<E>(
       key,
       defaultValue,
       fromJson: (jsonValue) => lookupTable[jsonValue] ?? defaultValue,
-      toJson: (enumValue) => (enumValue as Enum?)?.name,
+      toJson: (enumValue) => enumValue?.name,
     );
   }
 
@@ -123,44 +125,53 @@ final class ConfigBuilder {
   }) {
     final isEnum = <T>[] is List<Enum?>;
 
-    assert(
-      !(isEnum && enumValues == null && itemFromJson == null),
-      'enumValues must be provided when using an Enum in defineList '
-      '(e.g. enumValues: $T.values).',
-    );
+    if (isEnum && enumValues == null && itemFromJson == null) {
+      throw ArgumentError(
+        'enumValues must be provided when using an Enum in defineList '
+        '(e.g. enumValues: $T.values).',
+      );
+    }
 
     final enumLookup =
         isEnum && enumValues != null ? {for (final e in enumValues) e.name: e as T} : null;
 
     final unmodifiableDefault = List<T>.unmodifiable(defaultValue);
+    final isNullable = null is T;
 
     return define<List<T>>(
       key,
       unmodifiableDefault,
       fromJson: (json) {
         if (json is! List) return unmodifiableDefault;
-        if (itemFromJson != null) {
-          return List.unmodifiable(json.map(itemFromJson));
-        }
-        if (enumLookup != null) {
-          final isNullable = null is T;
-          final items = <T>[];
-          for (final e in json) {
-            if (e == null) {
-              if (isNullable) items.add(null as T);
-            } else if (e is String) {
-              final parsed = enumLookup[e];
+
+        final items = <T>[];
+        for (final rawItem in json) {
+          if (rawItem == null) {
+            if (isNullable) items.add(null as T);
+            continue;
+          }
+          if (itemFromJson != null) {
+            try {
+              items.add(itemFromJson(rawItem));
+            } catch (_) {}
+            continue;
+          }
+          if (enumLookup != null) {
+            if (rawItem is String) {
+              final parsed = enumLookup[rawItem];
               if (parsed != null) items.add(parsed);
             }
+            continue;
           }
-          return List.unmodifiable(items);
+          if (_isDouble<T>() && rawItem is num) {
+            items.add(rawItem.toDouble() as T);
+            continue;
+          }
+          if (rawItem is T) {
+            items.add(rawItem);
+          }
         }
-        if (_isDouble<T>()) {
-          return List.unmodifiable(
-            json.map((e) => e == null ? null : (e as num).toDouble()).cast<T>(),
-          );
-        }
-        return List.unmodifiable(json.cast<T>());
+        return List.unmodifiable(items);
       },
       toJson: (itemToJson != null || isEnum)
           ? (list) => list.map((e) {
@@ -210,26 +221,29 @@ final class ConfigBuilder {
     V Function(dynamic json)? valueFromJson,
     dynamic Function(V value)? valueToJson,
   }) {
-    final isEnumKey = <K>[] is List<Enum?>;
+    final isEnumKey = <K>[] is List<Enum>;
     final isEnumValue = <V>[] is List<Enum?>;
 
-    assert(
-      !(isEnumKey && enumKeys == null),
-      'enumKeys must be provided when using an Enum as key in defineMap '
-      '(e.g. enumKeys: $K.values).',
-    );
+    if (isEnumKey && enumKeys == null) {
+      throw ArgumentError(
+        'enumKeys must be provided when using an Enum as key in defineMap '
+        '(e.g. enumKeys: $K.values).',
+      );
+    }
 
-    assert(
-      isEnumKey || K == String || K == int || K == double || K == num,
-      'Keys in defineMap only support String, int, double, num, or Enum. '
-      'Got "$K" which is unsupported.',
-    );
+    if (!(isEnumKey || K == String || K == int || K == double || K == num)) {
+      throw ArgumentError(
+        'Keys in defineMap only support String, int, double, num, or Enum. '
+        'Got "$K" which is unsupported.',
+      );
+    }
 
-    assert(
-      !(isEnumValue && enumValues == null && valueFromJson == null),
-      'enumValues must be provided when using an Enum as value in defineMap '
-      '(e.g. enumValues: $V.values).',
-    );
+    if (isEnumValue && enumValues == null && valueFromJson == null) {
+      throw ArgumentError(
+        'enumValues must be provided when using an Enum as value in defineMap '
+        '(e.g. enumValues: $V.values).',
+      );
+    }
 
     final keyEnumLookup =
         isEnumKey && enumKeys != null ? {for (final e in enumKeys) e.name: e as K} : null;
@@ -320,7 +334,7 @@ final class ConfigBuilder {
 
 /// The typed bridge between the application schema and the untyped [ConfigEngine].
 ///
-/// [ConfigEntry] represents a leaf node in the configuration tree:
+/// [ConfigEntry] represents a leaf node in the configuration tree.
 final class ConfigEntry<T> {
   /// The hierarchical sequence of keys identifying this entry in storage.
   @internal
@@ -396,19 +410,32 @@ final class ConfigEntry<T> {
   @Deprecated('Use isDefault instead. Will be removed in 1.0.0.')
   bool get isModified => !isDefault;
 
-  /// Whether this entry has default value.
+  /// Whether this entry currently holds its [defaultValue].
   bool get isDefault => const DeepCollectionEquality().equals(value, defaultValue);
 
   /// A broadcast stream that emits whenever this entry's value changes.
   ///
   /// Emits the new [value] each time this setting is modified, [reset], or affected
-  /// by a parent group modification. Consecutive duplicate values are ignored using
-  /// deep collection equality.
+  /// by a parent group modification. Duplicate or unchanged values are ignored using
+  /// deep collection equality against each listener's last observed value.
   ///
   /// Note: Only emits subsequent changes; does not emit the current value
   /// upon initial subscription.
-  Stream<T> get changes =>
-      _engine.watchKey(keyPath).map((_) => value).distinct(const DeepCollectionEquality().equals);
+  late final Stream<T> changes = Stream<T>.multi((controller) {
+    var lastValue = value;
+    final sub = _engine.watchKey(keyPath).listen(
+      (_) {
+        final current = value;
+        if (!const DeepCollectionEquality().equals(lastValue, current)) {
+          lastValue = current;
+          controller.add(current);
+        }
+      },
+      onError: controller.addError,
+      onDone: controller.close,
+    );
+    controller.onCancel = sub.cancel;
+  }, isBroadcast: true);
 
   @override
   String toString() => 'ConfigEntry<$T>($keyPath: $value)';

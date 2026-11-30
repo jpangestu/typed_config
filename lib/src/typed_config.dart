@@ -37,7 +37,7 @@ abstract base class ConfigGroup {
 
 /// Base class for strongly-typed application config schemas.
 ///
-/// Extends this class to define your configs:
+/// Extend this class to define your configs:
 /// ```dart
 /// final class AppConfig(super.builder) extends TypedConfig {
 ///   final theme = builder.define('theme', 'system');
@@ -67,7 +67,7 @@ abstract base class TypedConfig {
   ///   schemaVersion: 2,
   ///   migrations: {
   ///     2: (migrator) {
-  ///       migrator.rename(['oldKey'], ['newGroup', 'newKey'])
+  ///       migrator.rename(['oldKey'], ['newGroup', 'newKey']);
   ///       ...
   ///     }
   ///   }
@@ -91,6 +91,10 @@ abstract base class TypedConfig {
     void Function(String message)? onLog,
     void Function(Object error, StackTrace stackTrace)? onError,
   }) async {
+    if (schemaVersion < 1) {
+      throw ArgumentError.value(schemaVersion, 'schemaVersion', 'must be at least 1');
+    }
+
     var inMemoryCache = <String, dynamic>{};
     final isFileExist = await configFile.exists();
 
@@ -178,6 +182,10 @@ abstract base class TypedConfig {
     void Function(String message)? onLog,
     void Function(Object error, StackTrace stackTrace)? onError,
   }) {
+    if (schemaVersion < 1) {
+      throw ArgumentError.value(schemaVersion, 'schemaVersion', 'must be at least 1');
+    }
+
     // Copy to prevent outside callers from modifying the map directly (which would bypass change
     // listeners and writing to disk) and to ensure the map is mutable if const was passed.
     final inMemoryCache = initialData != null
@@ -197,7 +205,7 @@ abstract base class TypedConfig {
         engine: engine,
         schemaVersion: schemaVersion,
         migrations: migrations,
-        isFirstSetup: initialData == null,
+        isFirstSetup: initialData == null || inMemoryCache.isEmpty,
         onLog: onLog,
         onError: onError,
       );
@@ -271,7 +279,8 @@ abstract base class TypedConfig {
       return; // Exit. Migration is not needed
     }
 
-    final currentSchemaVersion = (engine.read([schemaVersionKey]) as num?)?.toInt() ?? 1;
+    final rawVersion = engine.read([schemaVersionKey]);
+    final currentSchemaVersion = rawVersion is num && rawVersion >= 1 ? rawVersion.toInt() : 1;
 
     if (currentSchemaVersion < schemaVersion) {
       for (int i = currentSchemaVersion + 1; i <= schemaVersion; i++) {

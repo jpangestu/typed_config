@@ -12,6 +12,8 @@ Manage and persist your application configs (or settings, or preferences, or wha
 | `Map<K, V>` | `builder.defineMap('shortcuts', {'save': 'Ctrl+S'})` |
 | Custom Objects (`DateTime`, classes) | `builder.define('user', user, fromJson: ..., toJson: ...)`|
 
+> **Note:** Custom object classes should override `==` and `hashCode` so `entry.isDefault` and `entry.changes` deduplication work accurately.
+
 
 ## Features
 
