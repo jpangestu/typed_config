@@ -302,7 +302,7 @@ final class ConfigBuilder {
     );
   }
 
-  /// Instantiates a nested [TypedConfig] group under the namespace [name].
+  /// Instantiates a nested [ConfigGroup] under the namespace [name].
   ///
   /// Entries declared within the returned group automatically have [name]
   /// prepended to their key path.
@@ -313,7 +313,7 @@ final class ConfigBuilder {
   ///  final ui = builder.group('ui', UiConfig.new);
   /// }
   /// ```
-  G group<G extends TypedConfig>(String name, G Function(ConfigBuilder builder) create) {
+  G group<G extends ConfigGroup>(String name, G Function(ConfigBuilder builder) create) {
     return create(ConfigBuilder(engine: engine, prefixPath: [...prefixPath, name]));
   }
 }

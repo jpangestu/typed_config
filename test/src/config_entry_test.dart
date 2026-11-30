@@ -133,6 +133,7 @@ void main() {
         final entry = ConfigEntry<List<String>>(
           keyPath: ['tags'],
           defaultValue: const [],
+          fromJson: (json) => (json as List).cast<String>(),
           engine: engine,
         );
 

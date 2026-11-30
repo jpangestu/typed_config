@@ -29,7 +29,7 @@ class Coordinate {
   int get hashCode => x.hashCode ^ y.hashCode;
 }
 
-final class NestedSubConfig extends TypedConfig {
+final class NestedSubConfig extends ConfigGroup {
   final ConfigEntry<bool> flag;
   NestedSubConfig(super.builder) : flag = builder.define('flag', true);
 }

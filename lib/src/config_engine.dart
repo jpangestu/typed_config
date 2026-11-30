@@ -98,7 +98,7 @@ final class ConfigEngine {
       return;
     }
 
-    currentCache[keyPath.last] = value;
+    currentCache[keyPath.last] = _deepCopy(value);
     _writeRevision++;
     if (_changeController.isClosed == false) {
       _changeController.add(keyPath);
@@ -110,13 +110,13 @@ final class ConfigEngine {
   void writeFirst(String key, dynamic value) {
     // If it's already the first key and has the exact value, nothing to do
     if (_inMemoryCache.keys.isNotEmpty && _inMemoryCache.keys.first == key) {
-      if (_inMemoryCache[key] == value) return;
-      _inMemoryCache[key] = value;
+      if (const DeepCollectionEquality().equals(_inMemoryCache[key], value)) return;
+      _inMemoryCache[key] = _deepCopy(value);
     } else {
       // Rebuild the map with [key] as the first entry
       final remaining = Map<String, dynamic>.from(_inMemoryCache)..remove(key);
       _inMemoryCache.clear();
-      _inMemoryCache[key] = value;
+      _inMemoryCache[key] = _deepCopy(value);
       _inMemoryCache.addAll(remaining);
     }
 
@@ -147,7 +147,7 @@ final class ConfigEngine {
         currentCache = newMap;
       }
     }
-    currentCache[keyPath.last] = encodedDefault;
+    currentCache[keyPath.last] = _deepCopy(encodedDefault);
 
     if (saveDefaultValue && !containsKey(keyPath)) {
       write(keyPath, encodedDefault);
@@ -180,9 +180,7 @@ final class ConfigEngine {
 
     // If saving defaults, restore the defaults template
     if (saveDefaultValue && _allEntryDefaultCache.isNotEmpty) {
-      _inMemoryCache.addAll(
-        jsonDecode(jsonEncode(_allEntryDefaultCache)) as Map<String, dynamic>,
-      );
+      _inMemoryCache.addAll(_deepCopy(_allEntryDefaultCache) as Map<String, dynamic>);
     }
 
     _writeRevision++;
@@ -190,6 +188,30 @@ final class ConfigEngine {
       _changeController.add(const []); // Notify all listeners
     }
     _debouncedSave();
+  }
+
+  /// Resets all entries under [keyPath] to defaults if [saveDefaultValue] is true,
+  /// or removes the group subtree from storage if not.
+  void resetGroup(List<String> keyPath) {
+    if (keyPath.isEmpty) return;
+
+    if (saveDefaultValue) {
+      dynamic groupDefaults = _allEntryDefaultCache;
+      for (final segment in keyPath) {
+        if (groupDefaults is! Map) {
+          groupDefaults = null;
+          break;
+        }
+        groupDefaults = groupDefaults[segment];
+      }
+
+      if (groupDefaults != null) {
+        write(keyPath, groupDefaults);
+        return;
+      }
+    }
+
+    remove(keyPath);
   }
 
   /// Returns whether a configuration entry exists at [keyPath].
@@ -241,10 +263,8 @@ final class ConfigEngine {
       parentDir.createSync(recursive: true);
     }
 
-    bool isTargetFile(String path) {
-      return File(path).absolute.path.replaceAll(r'\', '/') ==
-          configFile.absolute.path.replaceAll(r'\', '/');
-    }
+    final targetPath = normalizeFilePath(configFile.path);
+    bool isTargetFile(String path) => normalizeFilePath(path) == targetPath;
 
     _configFileWatcherSub = parentDir.watch().listen(
       (event) {
@@ -392,14 +412,14 @@ final class ConfigEngine {
     }
   }
 
-  void dispose() {
+  void dispose({bool flush = true}) {
     _isDisposed = true;
     _configFileReloadTimer?.cancel();
     _configFileWatcherSub?.cancel();
     _debouncedTimer?.cancel();
     _changeController.close();
 
-    if (_storedConfigFile != null && _isCacheNeedsSave) {
+    if (flush && _storedConfigFile != null && _isCacheNeedsSave) {
       try {
         if (_storedConfigFile.parent.existsSync() == false) {
           _storedConfigFile.parent.createSync(recursive: true);
@@ -416,6 +436,27 @@ final class ConfigEngine {
       }
     }
   }
+}
+
+/// Normalizes a file path for reliable cross-platform comparison.
+///
+/// Collapses `.`, `..`, mixed separators, and duplicate slashes, and lowercases
+/// on Windows where file system paths are case-insensitive.
+@internal
+String normalizeFilePath(String path) {
+  final normalized = Uri.file(File(path).absolute.path).normalizePath().toFilePath();
+  return Platform.isWindows ? normalized.toLowerCase() : normalized;
+}
+
+/// Recursively copies [Map] and [List] structures so external mutations cannot alias cached data.
+dynamic _deepCopy(dynamic value) {
+  if (value is Map) {
+    return {for (final e in value.entries) e.key.toString(): _deepCopy(e.value)};
+  }
+  if (value is List) {
+    return [for (final item in value) _deepCopy(item)];
+  }
+  return value;
 }
 
 /// Recursively computes which key paths changed between [oldMap] and [newMap].

@@ -62,7 +62,7 @@ final class AppConfig(super.builder) extends TypedConfig {
 }
 
 // Grouped config
-final class UiConfig(super.builder) extends TypedConfig {
+final class UiConfig(super.builder) extends ConfigGroup {
   final themeMode = builder.defineEnum('themeMode', ThemeMode.system, values: ThemeMode.values);
   final compactMode = builder.define('compactMode', false);
   final fontScale = builder.define('fontScale', 1.0);
@@ -97,7 +97,7 @@ final class AppConfig extends TypedConfig {
 }
 
 // Grouped config
-final class UiConfig extends TypedConfig {
+final class UiConfig extends ConfigGroup {
   final ConfigEntry<ThemeMode> themeMode;
   final ConfigEntry<bool> compactMode;
   final ConfigEntry<double> fontScale;

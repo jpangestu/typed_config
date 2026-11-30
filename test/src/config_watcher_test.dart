@@ -7,7 +7,7 @@ import 'package:typed_config/src/config_builder.dart';
 import 'package:typed_config/src/config_engine.dart';
 import 'package:typed_config/src/typed_config.dart';
 
-final class NestedUiConfig extends TypedConfig {
+final class NestedUiConfig extends ConfigGroup {
   final ConfigEntry<String> theme;
   final ConfigEntry<double> scale;
 

@@ -35,7 +35,7 @@ final class const WindowSize(final int width, final int height) {
 /// ---------------------------------------------------------------------------
 
 /// Sub-group for UI config: 'ui.*'
-final class UiConfig(super.builder) extends TypedConfig {
+final class UiConfig(super.builder) extends ConfigGroup {
   // Enum config
   final themeMode = builder.defineEnum('themeMode', ThemeMode.system, values: ThemeMode.values);
   final compactMode = builder.define('compactMode', false);

@@ -10,6 +10,31 @@ import 'package:typed_config/src/config_migrator.dart';
 @Deprecated('Use TypedConfig instead. Will be removed in 1.0.0.')
 typedef Config = TypedConfig;
 
+/// Base class for nested configuration groups declared via [ConfigBuilder.group].
+///
+/// Extend this class to organize related settings under a shared namespace:
+/// ```dart
+/// final class UiConfig(super.builder) extends ConfigGroup {
+///   final themeMode = builder.defineEnum('themeMode', ThemeMode.system, values: ThemeMode.values);
+///   final fontScale = builder.define('fontScale', 1.0);
+/// }
+/// ```
+abstract base class ConfigGroup {
+  /// The builder context used to define entries and nested groups for this group.
+  @protected
+  @visibleForTesting
+  final ConfigBuilder builder;
+
+  /// Creates a configuration group bound to [builder].
+  ConfigGroup(this.builder);
+
+  /// Resets all settings within this group back to their default values and immediately saves to disk.
+  Future<void> resetAll() async {
+    builder.engine.resetGroup(builder.prefixPath);
+    await builder.engine.flush();
+  }
+}
+
 /// Base class for strongly-typed application config schemas.
 ///
 /// Extends this class to define your configs:
@@ -104,24 +129,29 @@ abstract base class TypedConfig {
       onError: onError,
     );
 
-    _runMigrations(
-      engine: engine,
-      schemaVersion: schemaVersion,
-      migrations: migrations,
-      isFirstSetup: !isFileExist || inMemoryCache.isEmpty,
-      onLog: onLog,
-      onError: onError,
-    );
+    try {
+      _runMigrations(
+        engine: engine,
+        schemaVersion: schemaVersion,
+        migrations: migrations,
+        isFirstSetup: !isFileExist || inMemoryCache.isEmpty,
+        onLog: onLog,
+        onError: onError,
+      );
 
-    final builder = ConfigBuilder(engine: engine, prefixPath: const []);
-    final userConfig = create.call(builder);
-    await engine.flush();
+      final builder = ConfigBuilder(engine: engine, prefixPath: const []);
+      final userConfig = create.call(builder);
+      await engine.flush();
 
-    if (watchConfigFile) {
-      engine.watchConfigFile();
+      if (watchConfigFile) {
+        engine.watchConfigFile();
+      }
+
+      return userConfig;
+    } catch (_) {
+      engine.dispose(flush: false);
+      rethrow;
     }
-
-    return userConfig;
   }
 
   /// Creates an in-memory configuration instance without file persistence.
@@ -162,18 +192,23 @@ abstract base class TypedConfig {
       onError: onError,
     );
 
-    _runMigrations(
-      engine: engine,
-      schemaVersion: schemaVersion,
-      migrations: migrations,
-      isFirstSetup: initialData == null,
-      onLog: onLog,
-      onError: onError,
-    );
+    try {
+      _runMigrations(
+        engine: engine,
+        schemaVersion: schemaVersion,
+        migrations: migrations,
+        isFirstSetup: initialData == null,
+        onLog: onLog,
+        onError: onError,
+      );
 
-    final builder = ConfigBuilder(engine: engine, prefixPath: const []);
+      final builder = ConfigBuilder(engine: engine, prefixPath: const []);
 
-    return create.call(builder);
+      return create.call(builder);
+    } catch (_) {
+      engine.dispose(flush: false);
+      rethrow;
+    }
   }
 
   static Future<void> _quarantineFile(
@@ -185,19 +220,19 @@ abstract base class TypedConfig {
 
     // Delete any older .corrupt file for this specific config file so only 1 exists
     try {
-      if (await configFile.parent.exists()) {
-        final targetFile = configFile.absolute;
-        final dir = targetFile.parent;
-        final targetPath = targetFile.path.replaceAll(r'\', '/');
+      final dir = configFile.absolute.parent;
+      if (await dir.exists()) {
+        final targetPath = normalizeFilePath(configFile.path);
         final prefix = '$targetPath.';
-        final oldCorruptFiles = dir.listSync().whereType<File>().where(
-              (f) => f.path.replaceAll(r'\', '/').startsWith(prefix) && f.path.endsWith('.corrupt'),
-            );
 
-        for (final oldFile in oldCorruptFiles) {
-          try {
-            await oldFile.delete();
-          } catch (_) {}
+        await for (final entity in dir.list()) {
+          if (entity is! File) continue;
+          final entityPath = normalizeFilePath(entity.path);
+          if (entityPath.startsWith(prefix) && entityPath.endsWith('.corrupt')) {
+            try {
+              await entity.delete();
+            } catch (_) {}
+          }
         }
       }
     } catch (_) {}
