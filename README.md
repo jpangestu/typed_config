@@ -54,7 +54,7 @@ enum ThemeMode { system, light, dark }
 final class AppConfig(super.builder) extends TypedConfig {
   final language = builder.define('language', 'en');
   final autoCheckUpdates = builder.define('autoCheckUpdates', true);
-  final recentProjects = builder.defineList<String>('recentProjects', const []);
+  final recentProjects = builder.defineList<String>('recentProjects', const <String>[]);
   final shortcuts = builder.defineMap<String, String>('shortcuts', {'save': 'Ctrl+S'});
 
   // If you want to organize your config into groups
@@ -91,7 +91,7 @@ final class AppConfig extends TypedConfig {
   AppConfig(super.builder)
       : language = builder.define('language', 'en'),
         autoCheckUpdates = builder.define('autoCheckUpdates', true),
-        recentProjects = builder.defineList('recentProjects', const []),
+        recentProjects = builder.defineList('recentProjects', const <String>[]),
         shortcuts = builder.defineMap('shortcuts', {'save': 'Ctrl+S'}),
         ui = builder.group('ui', UiConfig.new);
 }

@@ -145,7 +145,6 @@ abstract base class TypedConfig {
     bool saveDefaultValue = ConfigEngine.defaultSaveDefaultValue,
     int schemaVersion = 1,
     Map<int, MigrationHandler>? migrations,
-    Duration debounceDuration = ConfigEngine.defaultDebounceDuration,
     void Function(String message)? onLog,
     void Function(Object error, StackTrace stackTrace)? onError,
   }) {
@@ -159,7 +158,6 @@ abstract base class TypedConfig {
     final engine = ConfigEngine(
       inMemoryCache: inMemoryCache,
       saveDefaultValue: saveDefaultValue,
-      debounceDuration: debounceDuration,
       onLog: onLog,
       onError: onError,
     );

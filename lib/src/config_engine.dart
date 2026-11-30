@@ -6,12 +6,35 @@ import 'package:collection/collection.dart';
 import 'package:meta/meta.dart';
 
 final class ConfigEngine {
+  static const defaultSaveDefaultValue = false;
+  static const defaultDebounceDuration = Duration(milliseconds: 300);
+
+  // Configuration
   final File? _storedConfigFile;
-  final Map<String, dynamic> _inMemoryCache;
   final bool saveDefaultValue;
   final Duration debounceDuration;
   final void Function(String message)? onLog;
   final void Function(Object error, StackTrace stackTrace)? onError;
+
+  // In-memory store & reactive notifications
+  final Map<String, dynamic> _inMemoryCache;
+  final Map<String, dynamic> _allEntryDefaultCache = {};
+  final StreamController<List<String>> _changeController = StreamController.broadcast();
+
+  // Disk persistence & lifecycle
+  Timer? _debouncedTimer;
+  Future<void>? _activeFlush;
+  int _writeRevision = 0;
+  int _flushedRevision = 0;
+  String? _lastFlushedContent;
+  bool _isDisposed = false;
+
+  bool get _isCacheNeedsSave => _writeRevision != _flushedRevision;
+  bool get _isFlushing => _activeFlush != null;
+
+  // External file watcher
+  StreamSubscription<FileSystemEvent>? _configFileWatcherSub;
+  Timer? _configFileReloadTimer;
 
   ConfigEngine({
     File? storedConfigFile,
@@ -22,20 +45,6 @@ final class ConfigEngine {
     this.onError,
   })  : _storedConfigFile = storedConfigFile,
         _inMemoryCache = inMemoryCache;
-
-  static const defaultSaveDefaultValue = false;
-  static const defaultDebounceDuration = Duration(milliseconds: 300);
-
-  final Map<String, dynamic> _allEntryDefaultCache = {};
-  Timer? _debouncedTimer;
-  final StreamController<List<String>> _changeController = StreamController.broadcast();
-  bool _isCacheNeedsSave = false;
-
-  bool _isFlushing = false;
-  String? _lastFlushedContent;
-
-  StreamSubscription<FileSystemEvent>? _configFileWatcherSub;
-  Timer? _configFileReloadTimer;
 
   /// Whether the configuration file is actively being watched for external changes.
   bool get isWatchingConfigFile => _configFileWatcherSub != null;
@@ -90,7 +99,7 @@ final class ConfigEngine {
     }
 
     currentCache[keyPath.last] = value;
-    _isCacheNeedsSave = true;
+    _writeRevision++;
     if (_changeController.isClosed == false) {
       _changeController.add(keyPath);
     }
@@ -111,7 +120,7 @@ final class ConfigEngine {
       _inMemoryCache.addAll(remaining);
     }
 
-    _isCacheNeedsSave = true;
+    _writeRevision++;
     if (!_changeController.isClosed) {
       _changeController.add([key]);
     }
@@ -157,7 +166,7 @@ final class ConfigEngine {
 
     if (currentCache is Map && currentCache.containsKey(keyPath.last)) {
       currentCache.remove(keyPath.last);
-      _isCacheNeedsSave = true;
+      _writeRevision++;
       if (_changeController.isClosed == false) {
         _changeController.add(keyPath);
       }
@@ -176,7 +185,7 @@ final class ConfigEngine {
       );
     }
 
-    _isCacheNeedsSave = true;
+    _writeRevision++;
     if (_changeController.isClosed == false) {
       _changeController.add(const []); // Notify all listeners
     }
@@ -293,7 +302,7 @@ final class ConfigEngine {
 
     // Disk wins: cancel pending debounced saves, update cache, and dispatch events to streams
     _debouncedTimer?.cancel();
-    _isCacheNeedsSave = false;
+    _flushedRevision = _writeRevision;
     _lastFlushedContent = content;
 
     final changedPaths = diffKeyPaths(_inMemoryCache, decoded);
@@ -318,46 +327,73 @@ final class ConfigEngine {
 
   /// Persists pending in-memory configuration changes to disk immediately.
   ///
-  /// Cancels any active debounce timer and (atomic) writes in-memory cache
-  /// Does nothing if there are no unsaved changes or if running TypedConfig.inMemory().
+  /// Cancels any active debounce timer and atomically writes the in-memory cache. If a flush is
+  /// already in flight, awaits its completion (including any writes made before this call).
+  /// Does nothing if there are no unsaved changes or if running via `TypedConfig.inMemory()`.
   Future<void> flush() async {
-    if (_storedConfigFile == null || _isCacheNeedsSave == false || _isFlushing) return;
-    _debouncedTimer?.cancel();
-    _isFlushing = true;
+    if (_storedConfigFile == null || _isDisposed) return;
+    if (_activeFlush != null) return _activeFlush!;
+    if (!_isCacheNeedsSave) return;
 
-    File tempConfig = File('${_storedConfigFile.path}.tmp');
+    // Manual Future for the flush loop.
+    final completer = Completer<void>();
+    _activeFlush = completer.future;
+    final tempConfig = File('${_storedConfigFile.path}.tmp');
 
     try {
-      if (await _storedConfigFile.parent.exists() == false) {
-        await _storedConfigFile.parent.create(recursive: true);
+      // The Flush Loop
+      // Loop until disk catches up with all writes (including ones arriving mid-I/O).
+      while (_isCacheNeedsSave && !_isDisposed) {
+        _debouncedTimer?.cancel();
+
+        try {
+          if (await _storedConfigFile.parent.exists() == false) {
+            await _storedConfigFile.parent.create(recursive: true);
+          }
+
+          if (_isDisposed) return;
+
+          final targetRevision = _writeRevision;
+          final encodedCache = const JsonEncoder.withIndent('  ').convert(_inMemoryCache);
+
+          await tempConfig.writeAsString(encodedCache, flush: true);
+
+          // Bail if dispose() already saved synchronously, avoiding a stale overwrite.
+          if (_isDisposed) {
+            try {
+              if (await tempConfig.exists()) await tempConfig.delete();
+            } catch (_) {}
+            return;
+          }
+
+          try {
+            await tempConfig.rename(_storedConfigFile.path);
+          } on FileSystemException {
+            await tempConfig.copy(_storedConfigFile.path);
+            await tempConfig.delete();
+          }
+
+          // Only mark up to the snapshotted revision; newer writes trigger another pass.
+          _flushedRevision = targetRevision;
+          _lastFlushedContent = encodedCache;
+          _log('Saved configuration to ${_storedConfigFile.path}');
+        } catch (e, s) {
+          try {
+            if (await tempConfig.exists()) await tempConfig.delete();
+          } catch (_) {}
+          onError?.call(e, s);
+          // Stop looping on I/O error (e.g. file lock); cache stays dirty for a later retry.
+          break;
+        }
       }
-
-      final jsonEncoder = JsonEncoder.withIndent('  ');
-      final encodedCache = jsonEncoder.convert(_inMemoryCache);
-
-      await tempConfig.writeAsString(encodedCache, flush: true);
-
-      try {
-        await tempConfig.rename(_storedConfigFile.path);
-      } on FileSystemException {
-        await tempConfig.copy(_storedConfigFile.path);
-        await tempConfig.delete();
-      }
-
-      _isCacheNeedsSave = false;
-      _lastFlushedContent = encodedCache;
-      _log('Saved configuration to ${_storedConfigFile.path}');
-    } catch (e, s) {
-      try {
-        if (await tempConfig.exists()) await tempConfig.delete();
-      } catch (_) {}
-      onError?.call(e, s);
     } finally {
-      _isFlushing = false;
+      _activeFlush = null;
+      completer.complete();
     }
   }
 
   void dispose() {
+    _isDisposed = true;
     _configFileReloadTimer?.cancel();
     _configFileWatcherSub?.cancel();
     _debouncedTimer?.cancel();
@@ -369,11 +405,10 @@ final class ConfigEngine {
           _storedConfigFile.parent.createSync(recursive: true);
         }
 
-        final jsonEncoder = JsonEncoder.withIndent('  ');
-        final encodedCache = jsonEncoder.convert(_inMemoryCache);
+        final encodedCache = const JsonEncoder.withIndent('  ').convert(_inMemoryCache);
         _storedConfigFile.writeAsStringSync(encodedCache, flush: true);
 
-        _isCacheNeedsSave = false;
+        _flushedRevision = _writeRevision;
         _lastFlushedContent = encodedCache;
         _log('Synchronously saved configuration on dispose.');
       } catch (e, s) {

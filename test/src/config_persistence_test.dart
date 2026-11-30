@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:io';
 
@@ -12,6 +13,23 @@ final class TestConfig extends TypedConfig {
       : appName = builder.define('appName', 'DefaultApp'),
         theme = builder.define('theme', 'system'),
         port = builder.define('port', 8080);
+}
+
+/// Test helper whose [toJson] triggers [onFirstEncode] once during JSON encoding,
+/// deterministically scheduling actions while `tempConfig.writeAsString` is in flight.
+final class _OnEncodeOnce {
+  final void Function() _onFirstEncode;
+  bool _triggered = false;
+
+  _OnEncodeOnce(this._onFirstEncode);
+
+  String toJson() {
+    if (!_triggered) {
+      _triggered = true;
+      _onFirstEncode();
+    }
+    return 'encoded';
+  }
 }
 
 void main() {
@@ -236,24 +254,112 @@ void main() {
         final config = await TypedConfig.initialize(
           configFile: configFile,
           create: TestConfig.new,
-          debounceDuration: const Duration(milliseconds: 50),
+          debounceDuration: const Duration(seconds: 10),
         );
 
-        config.appName.value = 'FirstUpdate';
-        final flushFuture = config.flush();
+        config.builder.engine.write(
+          ['hook'],
+          _OnEncodeOnce(() {
+            // Runs after JSON serialization while tempConfig.writeAsString is in flight
+            Future.microtask(() {
+              config.theme.value = 'dark';
+            });
+          }),
+        );
 
-        // Mutate immediately during the async flush
-        config.theme.value = 'dark';
-        await flushFuture;
-
-        // Give the debounced save for 'theme' a moment to fire
-        await Future<void>.delayed(const Duration(milliseconds: 100));
+        await config.flush();
 
         final diskData = jsonDecode(await configFile.readAsString());
-        expect(diskData['appName'], equals('FirstUpdate'));
+        expect(diskData['hook'], equals('encoded'));
         expect(diskData['theme'], equals('dark'));
 
         config.dispose();
+      });
+
+      test('concurrent flush awaits in-flight flush and mid-flush writes', () async {
+        final config = await TypedConfig.initialize(
+          configFile: configFile,
+          create: TestConfig.new,
+          debounceDuration: const Duration(seconds: 10),
+        );
+
+        final concurrentFlushReady = Completer<Future<void>>();
+        config.builder.engine.write(
+          ['hook'],
+          _OnEncodeOnce(() {
+            Future.microtask(() {
+              config.appName.value = 'UpdatedMidFlush';
+              concurrentFlushReady.complete(config.flush());
+            });
+          }),
+        );
+
+        final firstFlush = config.flush();
+        final secondFlush = await concurrentFlushReady.future;
+        await secondFlush;
+
+        // Immediately after secondFlush completes, disk must already contain the update
+        final diskData = jsonDecode(await configFile.readAsString());
+        expect(diskData['appName'], equals('UpdatedMidFlush'));
+
+        await firstFlush;
+        config.dispose();
+      });
+
+      test('coalesces many mid-flush writes into a single extra disk pass', () async {
+        var saveCount = 0;
+        final config = await TypedConfig.initialize(
+          configFile: configFile,
+          create: TestConfig.new,
+          debounceDuration: const Duration(seconds: 10),
+          onLog: (msg) {
+            if (msg.contains('Saved configuration')) saveCount++;
+          },
+        );
+        saveCount = 0;
+
+        config.builder.engine.write(
+          ['hook'],
+          _OnEncodeOnce(() {
+            Future.microtask(() {
+              for (int i = 1; i <= 50; i++) {
+                config.port.value = 8000 + i;
+              }
+            });
+          }),
+        );
+
+        await config.flush();
+
+        final diskData = jsonDecode(await configFile.readAsString());
+        expect(diskData['port'], equals(8050));
+        expect(saveCount, equals(2));
+
+        config.dispose();
+      });
+
+      test('dispose during in-flight flush is not overwritten by stale async flush', () async {
+        final config = await TypedConfig.initialize(
+          configFile: configFile,
+          create: TestConfig.new,
+          debounceDuration: const Duration(seconds: 10),
+        );
+
+        config.builder.engine.write(
+          ['hook'],
+          _OnEncodeOnce(() {
+            Future.microtask(() {
+              config.appName.value = 'SavedOnDispose';
+              config.dispose();
+            });
+          }),
+        );
+
+        await config.flush();
+
+        final diskData = jsonDecode(await configFile.readAsString());
+        expect(diskData['appName'], equals('SavedOnDispose'));
+        expect(await File('${configFile.path}.tmp').exists(), isFalse);
       });
     });
 
