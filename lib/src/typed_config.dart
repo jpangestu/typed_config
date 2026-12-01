@@ -153,6 +153,7 @@ abstract base class TypedConfig {
     final engine = ConfigEngine(
       storedConfigFile: configFile,
       inMemoryCache: inMemoryCache,
+      schemaVersion: schemaVersion,
       saveDefaultValue: saveDefaultValue,
       debounceDuration: debounceDuration,
       onLog: onLog,
@@ -221,6 +222,7 @@ abstract base class TypedConfig {
 
     final engine = ConfigEngine(
       inMemoryCache: inMemoryCache,
+      schemaVersion: schemaVersion,
       saveDefaultValue: saveDefaultValue,
       onLog: onLog,
       onError: onError,
@@ -329,6 +331,7 @@ abstract base class TypedConfig {
 
         engine.write([schemaVersionKey], i);
       }
+      engine.markDirty();
     } else if (currentSchemaVersion > schemaVersion) {
       onLog?.call(
         '[typed_config] Config schema version ($currentSchemaVersion) is newer than current version ($schemaVersion).',
@@ -341,19 +344,19 @@ abstract base class TypedConfig {
     engine.writeFirst(schemaVersionKey, targetVersion);
   }
 
+  /// Whether [dispose] has been called on this configuration instance.
+  bool get isDisposed => builder.engine.isDisposed;
+
   /// Immediately persists all pending in-memory configuration changes to disk.
   Future<void> flush() async {
     await builder.engine.flush();
   }
 
   /// Clears all stored in-memory configuration overrides and immediately saves to disk.
-  /// Preserve schema version.
+  /// Preserves the configured schema version.
   Future<void> resetAll() async {
-    final version = builder.engine.read([schemaVersionKey]);
     builder.engine.resetAll();
-    if (version != null) {
-      builder.engine.writeFirst(schemaVersionKey, version);
-    }
+    builder.engine.writeFirst(schemaVersionKey, builder.engine.schemaVersion);
     await flush();
   }
 

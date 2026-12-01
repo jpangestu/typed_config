@@ -29,7 +29,10 @@ final class ConfigMigrator {
   /// The underlying raw in-memory JSON configuration map.
   ///
   /// Can be used directly for arbitrary map transformations not covered by helper methods.
-  Map<String, dynamic> get raw => _configEngine.raw;
+  Map<String, dynamic> get raw {
+    _configEngine.markDirty();
+    return _configEngine.raw;
+  }
 
   /// Reads the value at [keyPath], or returns `null` if absent.
   dynamic read(List<String> keyPath) => _configEngine.read(keyPath);

@@ -10,7 +10,7 @@ final class SampleConfig extends TypedConfig {
 
   SampleConfig(super.builder)
       : theme = builder.define('theme', 'light'),
-        user = builder.define<Map<String, dynamic>>('user', const {});
+        user = builder.defineMap<String, dynamic>('user', const {});
 }
 
 void main() {

@@ -3,6 +3,8 @@ import 'package:meta/meta.dart';
 import 'package:typed_config/src/config_engine.dart';
 import 'package:typed_config/src/typed_config.dart';
 
+enum _KeyKind { entry, group }
+
 /// A config construction context passed to [TypedConfig] constructors.
 ///
 /// Used during application setup to declare strongly-typed [ConfigEntry] instances
@@ -15,12 +17,38 @@ final class ConfigBuilder {
   @internal
   final List<String> prefixPath;
 
+  final Map<String, _KeyKind> _definedKeys = {};
+
   /// Creates a [ConfigBuilder] with the given [engine] and [prefixPath].
   @internal
   ConfigBuilder({
     required this.engine,
     required this.prefixPath,
   });
+
+  void _validateKey(String key, {required String parameterName}) {
+    if (key.trim().isEmpty) {
+      throw ArgumentError.value(key, parameterName, 'must not be empty or whitespace-only');
+    }
+
+    if (prefixPath.isEmpty && key == TypedConfig.schemaVersionKey) {
+      throw ArgumentError.value(
+        key,
+        parameterName,
+        'is reserved at the root level for schema versioning',
+      );
+    }
+
+    final existing = _definedKeys[key];
+    if (existing != null) {
+      final fullPath = [...prefixPath, key];
+      throw ArgumentError.value(
+        key,
+        parameterName,
+        'collides with an already defined ${existing.name} at path $fullPath',
+      );
+    }
+  }
 
   /// Defines a strongly-typed configuration entry.
   ///
@@ -29,13 +57,32 @@ final class ConfigBuilder {
   ///
   /// Provide [fromJson] and [toJson] for custom objects or types that need
   /// conversion to and from JSON. Standard types (`String`, `int`, `double`, `bool`)
-  /// will be handled automatically.
+  /// will be handled automatically. For collections, use [defineList] or [defineMap].
   ConfigEntry<T> define<T>(
     String key,
     T defaultValue, {
     T Function(dynamic json)? fromJson,
     dynamic Function(T value)? toJson,
   }) {
+    _validateKey(key, parameterName: 'key');
+
+    if (fromJson == null) {
+      final isList = (T != Null && <T>[] is List<List<dynamic>?>) || defaultValue is List;
+      if (isList) {
+        throw ArgumentError(
+          'Use defineList() instead of define() for List entries '
+          '(or provide custom fromJson/toJson).',
+        );
+      }
+      final isMap = (T != Null && <T>[] is List<Map<dynamic, dynamic>?>) || defaultValue is Map;
+      if (isMap) {
+        throw ArgumentError(
+          'Use defineMap() instead of define() for Map entries '
+          '(or provide custom fromJson/toJson).',
+        );
+      }
+    }
+
     final keyPath = [...prefixPath, key];
 
     if (engine.saveDefaultValue) {
@@ -43,6 +90,8 @@ final class ConfigBuilder {
           defaultValue != null && toJson != null ? toJson(defaultValue) : defaultValue;
       engine.writeDefault(keyPath, encodedDefault);
     }
+
+    _definedKeys[key] = _KeyKind.entry;
 
     return ConfigEntry(
       keyPath: keyPath,
@@ -119,11 +168,18 @@ final class ConfigBuilder {
   ConfigEntry<List<T>> defineList<T>(
     String key,
     List<T> defaultValue, {
-    Iterable<Enum>? enumValues,
+    Iterable<T>? enumValues,
     T Function(dynamic json)? itemFromJson,
     dynamic Function(T value)? itemToJson,
   }) {
-    final isEnum = <T>[] is List<Enum?>;
+    final isEnum = T != Null && <T>[] is List<Enum?>;
+
+    if (!isEnum && enumValues != null) {
+      throw ArgumentError(
+        'enumValues can only be provided when the list element type is an Enum. '
+        'Got "$T".',
+      );
+    }
 
     if (isEnum && enumValues == null && itemFromJson == null) {
       throw ArgumentError(
@@ -132,10 +188,16 @@ final class ConfigBuilder {
       );
     }
 
-    final enumLookup =
-        isEnum && enumValues != null ? {for (final e in enumValues) e.name: e as T} : null;
+    final enumLookup = isEnum && enumValues != null
+        ? <String, T>{
+            for (final e in enumValues)
+              if (e is Enum) e.name: e,
+          }
+        : null;
 
-    final unmodifiableDefault = List<T>.unmodifiable(defaultValue);
+    final unmodifiableDefault = List<T>.unmodifiable(
+      itemFromJson == null ? defaultValue.map(_deepUnmodifiable<T>) : defaultValue,
+    );
     final isNullable = null is T;
 
     return define<List<T>>(
@@ -168,7 +230,7 @@ final class ConfigBuilder {
             continue;
           }
           if (rawItem is T) {
-            items.add(rawItem);
+            items.add(_deepUnmodifiable<T>(rawItem));
           }
         }
         return List.unmodifiable(items);
@@ -216,13 +278,27 @@ final class ConfigBuilder {
   ConfigEntry<Map<K, V>> defineMap<K, V>(
     String key,
     Map<K, V> defaultValue, {
-    Iterable<Enum>? enumKeys,
-    Iterable<Enum>? enumValues,
+    Iterable<K>? enumKeys,
+    Iterable<V>? enumValues,
     V Function(dynamic json)? valueFromJson,
     dynamic Function(V value)? valueToJson,
   }) {
     final isEnumKey = <K>[] is List<Enum>;
-    final isEnumValue = <V>[] is List<Enum?>;
+    final isEnumValue = V != Null && <V>[] is List<Enum?>;
+
+    if (!(isEnumKey || K == String || K == int || K == double || K == num)) {
+      throw ArgumentError(
+        'Keys in defineMap only support String, int, double, num, or Enum. '
+        'Got "$K" which is unsupported.',
+      );
+    }
+
+    if (!isEnumKey && enumKeys != null) {
+      throw ArgumentError(
+        'enumKeys can only be provided when the map key type is an Enum. '
+        'Got "$K".',
+      );
+    }
 
     if (isEnumKey && enumKeys == null) {
       throw ArgumentError(
@@ -231,10 +307,10 @@ final class ConfigBuilder {
       );
     }
 
-    if (!(isEnumKey || K == String || K == int || K == double || K == num)) {
+    if (!isEnumValue && enumValues != null) {
       throw ArgumentError(
-        'Keys in defineMap only support String, int, double, num, or Enum. '
-        'Got "$K" which is unsupported.',
+        'enumValues can only be provided when the map value type is an Enum. '
+        'Got "$V".',
       );
     }
 
@@ -245,12 +321,24 @@ final class ConfigBuilder {
       );
     }
 
-    final keyEnumLookup =
-        isEnumKey && enumKeys != null ? {for (final e in enumKeys) e.name: e as K} : null;
-    final valueEnumLookup =
-        isEnumValue && enumValues != null ? {for (final e in enumValues) e.name: e as V} : null;
+    final keyEnumLookup = isEnumKey && enumKeys != null
+        ? <String, K>{
+            for (final e in enumKeys)
+              if (e is Enum) e.name: e,
+          }
+        : null;
+    final valueEnumLookup = isEnumValue && enumValues != null
+        ? <String, V>{
+            for (final e in enumValues)
+              if (e is Enum) e.name: e,
+          }
+        : null;
 
-    final unmodifiableDefault = Map<K, V>.unmodifiable(defaultValue);
+    final unmodifiableDefault = Map<K, V>.unmodifiable(
+      valueFromJson == null
+          ? defaultValue.map((k, v) => MapEntry(k, _deepUnmodifiable<V>(v)))
+          : defaultValue,
+    );
     final isNullableValue = null is V;
 
     return define<Map<K, V>>(
@@ -290,7 +378,7 @@ final class ConfigBuilder {
             return (true, rawValue.toDouble() as V);
           }
           if (rawValue is V) {
-            return (true, rawValue);
+            return (true, _deepUnmodifiable<V>(rawValue));
           }
           return (false, null);
         }
@@ -328,6 +416,9 @@ final class ConfigBuilder {
   /// }
   /// ```
   G group<G extends ConfigGroup>(String name, G Function(ConfigBuilder builder) create) {
+    _validateKey(name, parameterName: 'name');
+    _definedKeys[name] = _KeyKind.group;
+
     return create(ConfigBuilder(engine: engine, prefixPath: [...prefixPath, name]));
   }
 }
@@ -439,6 +530,29 @@ final class ConfigEntry<T> {
 
   @override
   String toString() => 'ConfigEntry<$T>($keyPath: $value)';
+}
+
+/// Recursively wraps nested [Map] and [List] values in unmodifiable views
+/// when the unmodifiable copy remains assignable to [T], preventing in-place
+/// mutation of cached storage or default values.
+T _deepUnmodifiable<T>(T value) {
+  final dynamic unmodifiable;
+  if (value is Map<String, dynamic>) {
+    unmodifiable = Map<String, dynamic>.unmodifiable({
+      for (final entry in value.entries) entry.key: _deepUnmodifiable<dynamic>(entry.value),
+    });
+  } else if (value is Map) {
+    unmodifiable = Map<dynamic, dynamic>.unmodifiable({
+      for (final entry in value.entries) entry.key: _deepUnmodifiable<dynamic>(entry.value),
+    });
+  } else if (value is List) {
+    unmodifiable = List<dynamic>.unmodifiable([
+      for (final item in value) _deepUnmodifiable<dynamic>(item),
+    ]);
+  } else {
+    return value;
+  }
+  return unmodifiable is T ? unmodifiable : value;
 }
 
 /// Helper to extract a runtime [Type] object for generic types.

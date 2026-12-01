@@ -11,6 +11,7 @@ final class ConfigEngine {
 
   // Configuration
   final File? _storedConfigFile;
+  final int schemaVersion;
   final bool saveDefaultValue;
   final Duration debounceDuration;
   final void Function(String message)? onLog;
@@ -40,6 +41,7 @@ final class ConfigEngine {
   ConfigEngine({
     File? storedConfigFile,
     required Map<String, dynamic> inMemoryCache,
+    this.schemaVersion = 1,
     this.saveDefaultValue = defaultSaveDefaultValue,
     this.debounceDuration = defaultDebounceDuration,
     this.onLog,
@@ -47,8 +49,17 @@ final class ConfigEngine {
   })  : _storedConfigFile = storedConfigFile,
         _inMemoryCache = inMemoryCache;
 
+  /// Whether this configuration engine has been disposed.
+  bool get isDisposed => _isDisposed;
+
   /// Whether the configuration file is actively being watched for external changes.
   bool get isWatchingConfigFile => _configFileWatcherSub != null;
+
+  void _ensureNotDisposed() {
+    if (_isDisposed) {
+      throw StateError('Cannot modify configuration after dispose() has been called.');
+    }
+  }
 
   // Add typed_config for each log
   void _log(String message) {
@@ -70,6 +81,7 @@ final class ConfigEngine {
   }
 
   void write(List<String> keyPath, dynamic value) {
+    _ensureNotDisposed();
     if (keyPath.isEmpty) return;
 
     final copiedValue = _deepCopy(value);
@@ -110,6 +122,7 @@ final class ConfigEngine {
 
   /// Ensures that [key] is the very first entry in the root JSON map with [value].
   void writeFirst(String key, dynamic value) {
+    _ensureNotDisposed();
     final copiedValue = _deepCopy(value);
 
     // If it's already the first key and has the exact value, nothing to do
@@ -134,8 +147,15 @@ final class ConfigEngine {
   /// Direct reference to the raw in-memory configuration map.
   Map<String, dynamic> get raw => _inMemoryCache;
 
+  /// Marks the in-memory cache as modified so the next [flush] persists it to disk.
+  void markDirty() {
+    _ensureNotDisposed();
+    _writeRevision++;
+  }
+
   /// Write default value for [keyPath] if [saveDefaultValue] is true, cache it to [allEntriesDefaultValue].
   void writeDefault(List<String> keyPath, dynamic encodedDefault) {
+    _ensureNotDisposed();
     if (!saveDefaultValue || keyPath.isEmpty) return;
 
     final copiedDefault = _deepCopy(encodedDefault);
@@ -160,17 +180,29 @@ final class ConfigEngine {
   }
 
   void remove(List<String> keyPath) {
+    _ensureNotDisposed();
     if (keyPath.isEmpty) return;
 
+    final parents = <Map<dynamic, dynamic>>[];
     dynamic currentCache = _inMemoryCache;
     // Traverse to the parent map of the leaf key in key path
     for (int i = 0; i < keyPath.length - 1; i++) {
       if (currentCache is! Map) return;
+      parents.add(currentCache);
       currentCache = currentCache[keyPath[i]];
     }
 
     if (currentCache is Map && currentCache.containsKey(keyPath.last)) {
       currentCache.remove(keyPath.last);
+
+      // Prune ancestor maps that became empty after removing the leaf
+      var child = currentCache;
+      for (int i = parents.length - 1; i >= 0; i--) {
+        if (child.isNotEmpty) break;
+        parents[i].remove(keyPath[i]);
+        child = parents[i];
+      }
+
       _writeRevision++;
       if (_changeController.isClosed == false) {
         _changeController.add(keyPath);
@@ -181,6 +213,7 @@ final class ConfigEngine {
 
   /// Reset all entries to defaults if [saveDefaultValue] is true or clears it if not.
   void resetAll() {
+    _ensureNotDisposed();
     _inMemoryCache.clear();
 
     // If saving defaults, restore the defaults template
@@ -198,6 +231,7 @@ final class ConfigEngine {
   /// Resets all entries under [keyPath] to defaults if [saveDefaultValue] is true,
   /// or removes the group subtree from storage if not.
   void resetGroup(List<String> keyPath) {
+    _ensureNotDisposed();
     if (keyPath.isEmpty) return;
 
     if (saveDefaultValue) {
@@ -498,6 +532,7 @@ final class ConfigEngine {
   }
 
   void dispose({bool flush = true}) {
+    if (_isDisposed) return;
     _isDisposed = true;
     _reloadPending = false;
     _configFileReloadTimer?.cancel();
