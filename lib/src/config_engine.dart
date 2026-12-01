@@ -41,13 +41,15 @@ final class ConfigEngine {
   ConfigEngine({
     File? storedConfigFile,
     required Map<String, dynamic> inMemoryCache,
+    String? initialDiskContent,
     this.schemaVersion = 1,
     this.saveDefaultValue = defaultSaveDefaultValue,
     this.debounceDuration = defaultDebounceDuration,
     this.onLog,
     this.onError,
   })  : _storedConfigFile = storedConfigFile,
-        _inMemoryCache = inMemoryCache;
+        _inMemoryCache = inMemoryCache,
+        _lastFlushedContent = initialDiskContent;
 
   /// Whether this configuration engine has been disposed.
   bool get isDisposed => _isDisposed;
@@ -64,6 +66,12 @@ final class ConfigEngine {
   // Add typed_config for each log
   void _log(String message) {
     onLog?.call('[typed_config] $message');
+  }
+
+  /// Logs [message] and forwards [error] and [stackTrace] to [onError].
+  void reportError(String message, Object error, StackTrace stackTrace) {
+    _log(message);
+    onError?.call(error, stackTrace);
   }
 
   /// Traverses [inMemoryCache] to read the value of leaf key in keyPath.
@@ -84,7 +92,7 @@ final class ConfigEngine {
     _ensureNotDisposed();
     if (keyPath.isEmpty) return;
 
-    final copiedValue = _deepCopy(value);
+    final copiedValue = deepCopyJsonValue(value);
     Map<String, dynamic> currentCache = _inMemoryCache;
 
     // Create new map if not exist
@@ -123,7 +131,7 @@ final class ConfigEngine {
   /// Ensures that [key] is the very first entry in the root JSON map with [value].
   void writeFirst(String key, dynamic value) {
     _ensureNotDisposed();
-    final copiedValue = _deepCopy(value);
+    final copiedValue = deepCopyJsonValue(value);
 
     // If it's already the first key and has the exact value, nothing to do
     if (_inMemoryCache.keys.isNotEmpty && _inMemoryCache.keys.first == key) {
@@ -158,7 +166,7 @@ final class ConfigEngine {
     _ensureNotDisposed();
     if (!saveDefaultValue || keyPath.isEmpty) return;
 
-    final copiedDefault = _deepCopy(encodedDefault);
+    final copiedDefault = deepCopyJsonValue(encodedDefault);
     Map<String, dynamic> currentCache = _allEntryDefaultCache;
 
     for (int i = 0; i < keyPath.length - 1; i++) {
@@ -218,7 +226,7 @@ final class ConfigEngine {
 
     // If saving defaults, restore the defaults template
     if (saveDefaultValue && _allEntryDefaultCache.isNotEmpty) {
-      _inMemoryCache.addAll(_deepCopy(_allEntryDefaultCache) as Map<String, dynamic>);
+      _inMemoryCache.addAll(deepCopyJsonValue(_allEntryDefaultCache) as Map<String, dynamic>);
     }
 
     _writeRevision++;
@@ -386,7 +394,12 @@ final class ConfigEngine {
     final String content;
     final dynamic decoded;
     try {
-      content = utf8.decode(rawBytes);
+      var rawJson = utf8.decode(rawBytes);
+      // Edge case: remove UTF-8 BOM (Byte Order Mark)
+      if (rawJson.startsWith('\uFEFF')) {
+        rawJson = rawJson.substring(1);
+      }
+      content = rawJson;
       // Echo prevention: ignore if file content matches what we last flushed
       if (content == _lastFlushedContent) return;
       decoded = jsonDecode(content);
@@ -487,6 +500,8 @@ final class ConfigEngine {
           try {
             tempConfig.renameSync(configFile.path);
           } on FileSystemException {
+            // Retry atomic rename across transient locks before falling back to non-atomic copy.
+            if (retryAttempt < retryDelays.length) rethrow;
             tempConfig.copySync(configFile.path);
             try {
               tempConfig.deleteSync();
@@ -604,21 +619,77 @@ String normalizeFilePath(String path) {
   return Platform.isWindows ? normalized.toLowerCase() : normalized;
 }
 
-/// Recursively copies [Map] and [List] structures so external mutations cannot alias cached data.
+/// Validates that [value] (and any nested [Map] / [List] entries) can be encoded as JSON.
 ///
-/// Throws an [ArgumentError] if a non-finite [double] (`NaN`, `Infinity`, `-Infinity`) is
-/// encountered, since non-finite numbers cannot be encoded as JSON.
-dynamic _deepCopy(dynamic value) {
-  if (value is double && !value.isFinite) {
-    throw ArgumentError.value(value, 'value', 'Non-finite double values cannot be stored in JSON.');
+/// Throws an [ArgumentError] for non-finite [double] values (`NaN`, `Infinity`, `-Infinity`)
+/// or unsupported runtime types (anything other than `null`, `bool`, `int`, `double`, `String`,
+/// `List`, or `Map`).
+@internal
+void validateJsonValue(dynamic value) {
+  if (value == null || value is bool || value is int || value is String) {
+    return;
+  }
+  if (value is double) {
+    if (!value.isFinite) {
+      throw ArgumentError.value(
+        value,
+        'value',
+        'Non-finite double values cannot be stored in JSON.',
+      );
+    }
+    return;
   }
   if (value is Map) {
-    return {for (final e in value.entries) e.key.toString(): _deepCopy(e.value)};
+    for (final entry in value.entries) {
+      validateJsonValue(entry.value);
+    }
+    return;
   }
   if (value is List) {
-    return [for (final item in value) _deepCopy(item)];
+    for (final item in value) {
+      validateJsonValue(item);
+    }
+    return;
   }
-  return value;
+  throw ArgumentError.value(
+    value,
+    'value',
+    'Unsupported JSON value of type "${value.runtimeType}". '
+        'Only null, bool, int, finite double, String, List, and Map can be stored in JSON.',
+  );
+}
+
+/// Recursively copies [Map] and [List] structures so external mutations cannot alias cached data.
+///
+/// Throws an [ArgumentError] if a non-finite [double] (`NaN`, `Infinity`, `-Infinity`) or
+/// non-JSON-serializable object is encountered.
+@internal
+dynamic deepCopyJsonValue(dynamic value) {
+  if (value == null || value is bool || value is int || value is String) {
+    return value;
+  }
+  if (value is double) {
+    if (!value.isFinite) {
+      throw ArgumentError.value(
+        value,
+        'value',
+        'Non-finite double values cannot be stored in JSON.',
+      );
+    }
+    return value;
+  }
+  if (value is Map) {
+    return {for (final e in value.entries) e.key.toString(): deepCopyJsonValue(e.value)};
+  }
+  if (value is List) {
+    return [for (final item in value) deepCopyJsonValue(item)];
+  }
+  throw ArgumentError.value(
+    value,
+    'value',
+    'Unsupported JSON value of type "${value.runtimeType}". '
+        'Only null, bool, int, finite double, String, List, and Map can be stored in JSON.',
+  );
 }
 
 /// Recursively computes which key paths changed between [oldMap] and [newMap].

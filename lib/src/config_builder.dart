@@ -50,12 +50,41 @@ final class ConfigBuilder {
     }
   }
 
+  ConfigEntry<T> _defineEntry<T>(
+    String key,
+    T defaultValue, {
+    T Function(dynamic json)? fromJson,
+    dynamic Function(T value)? toJson,
+  }) {
+    _validateKey(key, parameterName: 'key');
+
+    final keyPath = [...prefixPath, key];
+    final dynamic encodedDefault =
+        defaultValue != null && toJson != null ? toJson(defaultValue) : defaultValue;
+
+    if (engine.saveDefaultValue) {
+      engine.writeDefault(keyPath, encodedDefault);
+    } else {
+      validateJsonValue(encodedDefault);
+    }
+
+    _definedKeys[key] = _KeyKind.entry;
+
+    return ConfigEntry(
+      keyPath: keyPath,
+      defaultValue: defaultValue,
+      engine: engine,
+      fromJson: fromJson,
+      toJson: toJson,
+    );
+  }
+
   /// Defines a strongly-typed configuration entry.
   ///
   /// [key] is the name of the config at the current hierarchy level.
   /// [defaultValue] is used when the config is invalid or missing from storage.
   ///
-  /// Provide [fromJson] and [toJson] for custom objects or types that need
+  /// Provide both [fromJson] and [toJson] for custom objects or types that need
   /// conversion to and from JSON. Standard types (`String`, `int`, `double`, `bool`)
   /// will be handled automatically. For collections, use [defineList] or [defineMap].
   ConfigEntry<T> define<T>(
@@ -64,7 +93,11 @@ final class ConfigBuilder {
     T Function(dynamic json)? fromJson,
     dynamic Function(T value)? toJson,
   }) {
-    _validateKey(key, parameterName: 'key');
+    if ((fromJson == null) != (toJson == null)) {
+      throw ArgumentError(
+        'Both fromJson and toJson must be provided together in define().',
+      );
+    }
 
     if (fromJson == null) {
       final isList = (T != Null && <T>[] is List<List<dynamic>?>) || defaultValue is List;
@@ -81,22 +114,24 @@ final class ConfigBuilder {
           '(or provide custom fromJson/toJson).',
         );
       }
+      final isEnum = (T != Null && <T>[] is List<Enum?>) || defaultValue is Enum;
+      if (isEnum) {
+        throw ArgumentError(
+          'Use defineEnum() instead of define() for Enum entries '
+          '(or provide custom fromJson/toJson).',
+        );
+      }
+      if (!_isSupportedScalarType<T>()) {
+        throw ArgumentError(
+          'Unsupported type "$T" in define(). '
+          'Provide fromJson and toJson for custom types.',
+        );
+      }
     }
 
-    final keyPath = [...prefixPath, key];
-
-    if (engine.saveDefaultValue) {
-      final dynamic encodedDefault =
-          defaultValue != null && toJson != null ? toJson(defaultValue) : defaultValue;
-      engine.writeDefault(keyPath, encodedDefault);
-    }
-
-    _definedKeys[key] = _KeyKind.entry;
-
-    return ConfigEntry(
-      keyPath: keyPath,
-      defaultValue: defaultValue,
-      engine: engine,
+    return _defineEntry<T>(
+      key,
+      defaultValue,
       fromJson: fromJson,
       toJson: toJson,
     );
@@ -129,7 +164,7 @@ final class ConfigBuilder {
       }
     }
 
-    return define<E>(
+    return _defineEntry<E>(
       key,
       defaultValue,
       fromJson: (jsonValue) => lookupTable[jsonValue] ?? defaultValue,
@@ -174,10 +209,22 @@ final class ConfigBuilder {
   }) {
     final isEnum = T != Null && <T>[] is List<Enum?>;
 
+    if ((itemFromJson == null) != (itemToJson == null)) {
+      throw ArgumentError(
+        'Both itemFromJson and itemToJson must be provided together in defineList().',
+      );
+    }
+
     if (!isEnum && enumValues != null) {
       throw ArgumentError(
         'enumValues can only be provided when the list element type is an Enum. '
         'Got "$T".',
+      );
+    }
+
+    if (enumValues != null && itemFromJson != null) {
+      throw ArgumentError(
+        'Cannot provide both enumValues and itemFromJson/itemToJson in defineList().',
       );
     }
 
@@ -186,6 +233,25 @@ final class ConfigBuilder {
         'enumValues must be provided when using an Enum in defineList '
         '(e.g. enumValues: $T.values).',
       );
+    }
+
+    if (itemFromJson == null && !isEnum) {
+      if (_isStrictNestedList<T>()) {
+        throw ArgumentError(
+          'Nested typed List "$T" in defineList requires itemFromJson and itemToJson.',
+        );
+      }
+      if (_isStrictNestedMap<T>()) {
+        throw ArgumentError(
+          'Nested typed Map "$T" in defineList requires itemFromJson and itemToJson.',
+        );
+      }
+      if (!_isSupportedScalarType<T>() && !_isUntypedJsonCollection<T>()) {
+        throw ArgumentError(
+          'Unsupported element type "$T" in defineList. '
+          'Provide itemFromJson and itemToJson for custom types.',
+        );
+      }
     }
 
     final enumLookup = isEnum && enumValues != null
@@ -199,15 +265,23 @@ final class ConfigBuilder {
       itemFromJson == null ? defaultValue.map(_deepUnmodifiable<T>) : defaultValue,
     );
     final isNullable = null is T;
+    final keyPath = [...prefixPath, key];
+    Object? lastItemErrorSource;
 
-    return define<List<T>>(
+    return _defineEntry<List<T>>(
       key,
       unmodifiableDefault,
       fromJson: (json) {
-        if (json is! List) return unmodifiableDefault;
+        if (json is! List) {
+          lastItemErrorSource = null;
+          return unmodifiableDefault;
+        }
 
+        final shouldReportErrors = !identical(lastItemErrorSource, json);
+        var hadItemError = false;
         final items = <T>[];
-        for (final rawItem in json) {
+        for (var i = 0; i < json.length; i++) {
+          final rawItem = json[i];
           if (rawItem == null) {
             if (isNullable) items.add(null as T);
             continue;
@@ -215,7 +289,16 @@ final class ConfigBuilder {
           if (itemFromJson != null) {
             try {
               items.add(itemFromJson(rawItem));
-            } catch (_) {}
+            } catch (e, s) {
+              hadItemError = true;
+              if (shouldReportErrors) {
+                engine.reportError(
+                  'Failed to deserialize item at index $i for list entry $keyPath: $e',
+                  e,
+                  s,
+                );
+              }
+            }
             continue;
           }
           if (enumLookup != null) {
@@ -233,6 +316,7 @@ final class ConfigBuilder {
             items.add(_deepUnmodifiable<T>(rawItem));
           }
         }
+        lastItemErrorSource = hadItemError ? json : null;
         return List.unmodifiable(items);
       },
       toJson: (itemToJson != null || isEnum)
@@ -307,10 +391,22 @@ final class ConfigBuilder {
       );
     }
 
+    if ((valueFromJson == null) != (valueToJson == null)) {
+      throw ArgumentError(
+        'Both valueFromJson and valueToJson must be provided together in defineMap().',
+      );
+    }
+
     if (!isEnumValue && enumValues != null) {
       throw ArgumentError(
         'enumValues can only be provided when the map value type is an Enum. '
         'Got "$V".',
+      );
+    }
+
+    if (enumValues != null && valueFromJson != null) {
+      throw ArgumentError(
+        'Cannot provide both enumValues and valueFromJson/valueToJson in defineMap().',
       );
     }
 
@@ -319,6 +415,25 @@ final class ConfigBuilder {
         'enumValues must be provided when using an Enum as value in defineMap '
         '(e.g. enumValues: $V.values).',
       );
+    }
+
+    if (valueFromJson == null && !isEnumValue) {
+      if (_isStrictNestedList<V>()) {
+        throw ArgumentError(
+          'Nested typed List "$V" in defineMap requires valueFromJson and valueToJson.',
+        );
+      }
+      if (_isStrictNestedMap<V>()) {
+        throw ArgumentError(
+          'Nested typed Map "$V" in defineMap requires valueFromJson and valueToJson.',
+        );
+      }
+      if (!_isSupportedScalarType<V>() && !_isUntypedJsonCollection<V>()) {
+        throw ArgumentError(
+          'Unsupported value type "$V" in defineMap. '
+          'Provide valueFromJson and valueToJson for custom types.',
+        );
+      }
     }
 
     final keyEnumLookup = isEnumKey && enumKeys != null
@@ -340,12 +455,20 @@ final class ConfigBuilder {
           : defaultValue,
     );
     final isNullableValue = null is V;
+    final keyPath = [...prefixPath, key];
+    Object? lastValueErrorSource;
 
-    return define<Map<K, V>>(
+    return _defineEntry<Map<K, V>>(
       key,
       unmodifiableDefault,
       fromJson: (json) {
-        if (json is! Map) return unmodifiableDefault;
+        if (json is! Map) {
+          lastValueErrorSource = null;
+          return unmodifiableDefault;
+        }
+
+        final shouldReportErrors = !identical(lastValueErrorSource, json);
+        var hadValueError = false;
 
         K? parseKey(dynamic rawKey) {
           final str = rawKey.toString();
@@ -357,7 +480,7 @@ final class ConfigBuilder {
           return null;
         }
 
-        (bool, V?) parseValue(dynamic rawValue) {
+        (bool, V?) parseValue(dynamic rawKey, dynamic rawValue) {
           if (rawValue == null) {
             if (isNullableValue) return (true, null);
             return (false, null);
@@ -365,7 +488,15 @@ final class ConfigBuilder {
           if (valueFromJson != null) {
             try {
               return (true, valueFromJson(rawValue));
-            } catch (_) {
+            } catch (e, s) {
+              hadValueError = true;
+              if (shouldReportErrors) {
+                engine.reportError(
+                  'Failed to deserialize value for key "$rawKey" in map entry $keyPath: $e',
+                  e,
+                  s,
+                );
+              }
               return (false, null);
             }
           }
@@ -388,11 +519,12 @@ final class ConfigBuilder {
           final k = parseKey(entry.key);
           if (k == null) continue;
 
-          final (ok, v) = parseValue(entry.value);
+          final (ok, v) = parseValue(entry.key, entry.value);
           if (ok) {
             result[k] = v as V;
           }
         }
+        lastValueErrorSource = hadValueError ? json : null;
         return Map.unmodifiable(result);
       },
       toJson: (map) => map.map((k, v) {
@@ -443,6 +575,7 @@ final class ConfigEntry<T> {
   final dynamic Function(T value)? toJson;
 
   final ConfigEngine _engine;
+  Object? _lastFromJsonErrorValue;
 
   /// Creates a [ConfigEntry] bound to [keyPath] and backed by [engine].
   @internal
@@ -460,16 +593,30 @@ final class ConfigEntry<T> {
   /// Updating this property writes to memory immediately and schedules a
   /// debounced disk save.
   T get value {
-    if (!_engine.containsKey(keyPath)) return defaultValue;
+    if (!_engine.containsKey(keyPath)) {
+      _lastFromJsonErrorValue = null;
+      return defaultValue;
+    }
     final keyValue = _engine.read(keyPath);
     if (keyValue == null) {
+      _lastFromJsonErrorValue = null;
       if (null is T) return null as T;
       return defaultValue;
     }
     if (fromJson != null) {
       try {
-        return fromJson!(keyValue);
-      } catch (_) {
+        final decoded = fromJson!(keyValue);
+        _lastFromJsonErrorValue = null;
+        return decoded;
+      } catch (e, s) {
+        if (!identical(_lastFromJsonErrorValue, keyValue)) {
+          _lastFromJsonErrorValue = keyValue;
+          _engine.reportError(
+            'Failed to deserialize entry at $keyPath: $e',
+            e,
+            s,
+          );
+        }
         return defaultValue;
       }
     }
@@ -555,6 +702,27 @@ T _deepUnmodifiable<T>(T value) {
   return unmodifiable is T ? unmodifiable : value;
 }
 
+/// Returns `true` if [X] is a [List] type stricter than `List<dynamic>` (e.g. `List<String>`).
+///
+/// JSON decoding and deep-copying always produce `List<dynamic>`, so stricter nested list types
+/// cannot be satisfied without explicit item/value converters.
+bool _isStrictNestedList<X>() =>
+    X != Null && <X>[] is List<List<dynamic>?> && const <dynamic>[] is! X;
+
+/// Returns `true` if [X] is a [Map] type stricter than `Map<String, dynamic>` (e.g. `Map<String, int>`).
+///
+/// JSON decoding and deep-copying always produce `Map<String, dynamic>`, so stricter nested map types
+/// cannot be satisfied without explicit item/value converters.
+bool _isStrictNestedMap<X>() =>
+    X != Null && <X>[] is List<Map<dynamic, dynamic>?> && const <String, dynamic>{} is! X;
+
+/// Returns `true` if [X] is an untyped JSON [List] or [Map] type (e.g. `List<dynamic>`,
+/// `Map<String, dynamic>`, or their nullable forms).
+bool _isUntypedJsonCollection<X>() =>
+    X != Null &&
+    ((<X>[] is List<List<dynamic>?> && const <dynamic>[] is X) ||
+        (<X>[] is List<Map<dynamic, dynamic>?> && const <String, dynamic>{} is X));
+
 /// Helper to extract a runtime [Type] object for generic types.
 ///
 /// In Dart syntax, nullable type literals like `double?` cannot be written
@@ -562,7 +730,29 @@ T _deepUnmodifiable<T>(T value) {
 /// Passing the type as a generic type argument avoids this syntax limitation.
 Type _typeOf<X>() => X;
 
+final _nullableStringType = _typeOf<String?>();
+final _nullableIntType = _typeOf<int?>();
 final _nullableDoubleType = _typeOf<double?>();
+final _nullableNumType = _typeOf<num?>();
+final _nullableBoolType = _typeOf<bool?>();
+final _nullableObjectType = _typeOf<Object?>();
+
+/// Returns `true` if [X] is a JSON-compatible scalar or top type that requires no custom converter.
+bool _isSupportedScalarType<X>() =>
+    X == String ||
+    X == _nullableStringType ||
+    X == int ||
+    X == _nullableIntType ||
+    X == double ||
+    X == _nullableDoubleType ||
+    X == num ||
+    X == _nullableNumType ||
+    X == bool ||
+    X == _nullableBoolType ||
+    X == dynamic ||
+    X == Object ||
+    X == _nullableObjectType ||
+    X == Null;
 
 /// Returns `true` if [X] is either `double` or `double?`.
 ///

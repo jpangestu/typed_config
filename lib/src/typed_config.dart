@@ -98,6 +98,7 @@ abstract base class TypedConfig {
     var inMemoryCache = <String, dynamic>{};
     var isFileExist = true;
     List<int>? rawBytes;
+    String? initialDiskContent;
 
     // Retry briefly to handle transient file lock contention (especially on Windows)
     for (int attempt = 0; attempt < 3; attempt++) {
@@ -130,6 +131,7 @@ abstract base class TypedConfig {
 
         if (decodedJson is Map<String, dynamic>) {
           inMemoryCache = decodedJson;
+          initialDiskContent = rawJson;
           onLog?.call('[typed_config] Loaded configuration from ${configFile.path}');
         } else {
           onLog?.call(
@@ -153,6 +155,7 @@ abstract base class TypedConfig {
     final engine = ConfigEngine(
       storedConfigFile: configFile,
       inMemoryCache: inMemoryCache,
+      initialDiskContent: initialDiskContent,
       schemaVersion: schemaVersion,
       saveDefaultValue: saveDefaultValue,
       debounceDuration: debounceDuration,

@@ -65,7 +65,7 @@ final class ConfigMigrator {
   void transform(List<String> keyPath, dynamic Function(dynamic oldValue) transformer) {
     if (keyPath.isEmpty || !containsKey(keyPath)) return;
 
-    final oldValue = read(keyPath);
+    final oldValue = deepCopyJsonValue(read(keyPath));
     final newValue = transformer(oldValue);
     write(keyPath, newValue);
   }
