@@ -270,7 +270,6 @@ final class ConfigBuilder {
     );
     final isNullable = null is T;
     final keyPath = [...prefixPath, key];
-    Object? lastItemErrorSource;
     Object? cachedSource;
     List<T>? cachedValue;
 
@@ -279,7 +278,6 @@ final class ConfigBuilder {
       unmodifiableDefault,
       fromJson: (json) {
         if (json is! List) {
-          lastItemErrorSource = null;
           cachedSource = null;
           cachedValue = null;
           return unmodifiableDefault;
@@ -289,8 +287,6 @@ final class ConfigBuilder {
           return cachedValue!;
         }
 
-        final shouldReportErrors = !identical(lastItemErrorSource, json);
-        var hadItemError = false;
         final items = <T>[];
         for (var i = 0; i < json.length; i++) {
           final rawItem = json[i];
@@ -302,14 +298,11 @@ final class ConfigBuilder {
             try {
               items.add(itemFromJson(rawItem));
             } catch (e, s) {
-              hadItemError = true;
-              if (shouldReportErrors) {
-                engine.reportError(
-                  'Failed to deserialize item at index $i for list entry $keyPath: $e',
-                  e,
-                  s,
-                );
-              }
+              engine.reportError(
+                'Failed to deserialize item at index $i for list entry $keyPath: $e',
+                e,
+                s,
+              );
             }
             continue;
           }
@@ -329,7 +322,6 @@ final class ConfigBuilder {
           }
         }
         final unmodifiableResult = List<T>.unmodifiable(items);
-        lastItemErrorSource = hadItemError ? json : null;
         cachedSource = json;
         cachedValue = unmodifiableResult;
         return unmodifiableResult;

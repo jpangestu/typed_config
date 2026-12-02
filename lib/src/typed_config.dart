@@ -121,11 +121,7 @@ abstract base class TypedConfig {
 
     if (rawBytes != null) {
       try {
-        var rawJson = utf8.decode(rawBytes);
-        // Edge case: remove utf-8 BOM (Byte Order Mark)
-        if (rawJson.startsWith('\uFEFF')) {
-          rawJson = rawJson.substring(1);
-        }
+        final rawJson = utf8.decode(rawBytes);
 
         final decodedJson = jsonDecode(rawJson);
 

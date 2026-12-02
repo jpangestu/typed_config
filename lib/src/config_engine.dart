@@ -322,9 +322,8 @@ final class ConfigEngine {
         if (backslash > sep) sep = backslash;
       }
       final name = path.substring(sep + 1);
-      final matchesName = Platform.isWindows
-          ? name.toLowerCase() == targetFileName
-          : name == targetFileName;
+      final matchesName =
+          Platform.isWindows ? name.toLowerCase() == targetFileName : name == targetFileName;
       return matchesName && normalizeFilePath(path) == targetPath;
     }
 
@@ -411,12 +410,7 @@ final class ConfigEngine {
     final String content;
     final dynamic decoded;
     try {
-      var rawJson = utf8.decode(rawBytes);
-      // Edge case: remove UTF-8 BOM (Byte Order Mark)
-      if (rawJson.startsWith('\uFEFF')) {
-        rawJson = rawJson.substring(1);
-      }
-      content = rawJson;
+      content = utf8.decode(rawBytes);
       // Echo prevention: ignore if file content matches what we last flushed
       if (content == _lastFlushedContent) return;
       decoded = jsonDecode(content);
