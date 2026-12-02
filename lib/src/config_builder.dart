@@ -86,7 +86,7 @@ final class ConfigBuilder {
   ///
   /// Provide both [fromJson] and [toJson] for custom objects or types that need
   /// conversion to and from JSON. Standard types (`String`, `int`, `double`, `bool`)
-  /// will be handled automatically. For collections, use [defineList] or [defineMap].
+  /// will be handled automatically. For non-nullable collections, use [defineList] or [defineMap].
   ConfigEntry<T> define<T>(
     String key,
     T defaultValue, {
@@ -100,18 +100,22 @@ final class ConfigBuilder {
     }
 
     if (fromJson == null) {
-      final isList = (T != Null && <T>[] is List<List<dynamic>?>) || defaultValue is List;
-      if (isList) {
+      final isListType = T != Null && <T>[] is List<List<dynamic>?>;
+      if (isListType || defaultValue is List) {
         throw ArgumentError(
-          'Use defineList() instead of define() for List entries '
-          '(or provide custom fromJson/toJson).',
+          isListType && null is T
+              ? 'Nullable List entries ($T) require custom fromJson and toJson in define(), '
+                  'or use a non-nullable defineList().'
+              : 'Use defineList() instead of define() for List entries.',
         );
       }
-      final isMap = (T != Null && <T>[] is List<Map<dynamic, dynamic>?>) || defaultValue is Map;
-      if (isMap) {
+      final isMapType = T != Null && <T>[] is List<Map<dynamic, dynamic>?>;
+      if (isMapType || defaultValue is Map) {
         throw ArgumentError(
-          'Use defineMap() instead of define() for Map entries '
-          '(or provide custom fromJson/toJson).',
+          isMapType && null is T
+              ? 'Nullable Map entries ($T) require custom fromJson and toJson in define(), '
+                  'or use a non-nullable defineMap().'
+              : 'Use defineMap() instead of define() for Map entries.',
         );
       }
       final isEnum = (T != Null && <T>[] is List<Enum?>) || defaultValue is Enum;
