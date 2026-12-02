@@ -47,7 +47,7 @@ final class ConfigEngine {
     this.debounceDuration = defaultDebounceDuration,
     this.onLog,
     this.onError,
-  })  : _storedConfigFile = storedConfigFile,
+  })  : _storedConfigFile = storedConfigFile?.absolute,
         _inMemoryCache = inMemoryCache,
         _lastFlushedContent = initialDiskContent;
 
@@ -56,6 +56,9 @@ final class ConfigEngine {
 
   /// Whether the configuration file is actively being watched for external changes.
   bool get isWatchingConfigFile => _configFileWatcherSub != null;
+
+  /// Monotonic counter incremented on every in-memory write, removal, or reset.
+  int get writeRevision => _writeRevision;
 
   void _ensureNotDisposed() {
     if (_isDisposed) {
@@ -311,7 +314,19 @@ final class ConfigEngine {
     }
 
     final targetPath = normalizeFilePath(configFile.path);
-    bool isTargetFile(String path) => normalizeFilePath(path) == targetPath;
+    final targetFileName = targetPath.substring(targetPath.lastIndexOf(Platform.pathSeparator) + 1);
+    bool isTargetFile(String path) {
+      var sep = path.lastIndexOf('/');
+      if (Platform.isWindows) {
+        final backslash = path.lastIndexOf('\\');
+        if (backslash > sep) sep = backslash;
+      }
+      final name = path.substring(sep + 1);
+      final matchesName = Platform.isWindows
+          ? name.toLowerCase() == targetFileName
+          : name == targetFileName;
+      return matchesName && normalizeFilePath(path) == targetPath;
+    }
 
     _configFileWatcherSub = parentDir.watch().listen(
       (event) {
@@ -362,6 +377,8 @@ final class ConfigEngine {
       if (_isDisposed) return;
     }
 
+    final flushedRevisionBeforeRead = _flushedRevision;
+
     List<int>? rawBytes;
     // Retry briefly to handle transient file lock contention (common on Windows during editor saves)
     for (int attempt = 0; attempt < 3; attempt++) {
@@ -385,8 +402,8 @@ final class ConfigEngine {
 
     if (_isDisposed || rawBytes == null) return;
 
-    // If an internal flush started while reading, defer and re-check once it completes.
-    if (_activeFlush != null) {
+    // If an internal flush started or completed during read, defer and re-check.
+    if (_activeFlush != null || _flushedRevision != flushedRevisionBeforeRead) {
       _reloadPending = true;
       return;
     }

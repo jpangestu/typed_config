@@ -267,6 +267,8 @@ final class ConfigBuilder {
     final isNullable = null is T;
     final keyPath = [...prefixPath, key];
     Object? lastItemErrorSource;
+    Object? cachedSource;
+    List<T>? cachedValue;
 
     return _defineEntry<List<T>>(
       key,
@@ -274,7 +276,13 @@ final class ConfigBuilder {
       fromJson: (json) {
         if (json is! List) {
           lastItemErrorSource = null;
+          cachedSource = null;
+          cachedValue = null;
           return unmodifiableDefault;
+        }
+
+        if (identical(cachedSource, json)) {
+          return cachedValue!;
         }
 
         final shouldReportErrors = !identical(lastItemErrorSource, json);
@@ -316,8 +324,11 @@ final class ConfigBuilder {
             items.add(_deepUnmodifiable<T>(rawItem));
           }
         }
+        final unmodifiableResult = List<T>.unmodifiable(items);
         lastItemErrorSource = hadItemError ? json : null;
-        return List.unmodifiable(items);
+        cachedSource = json;
+        cachedValue = unmodifiableResult;
+        return unmodifiableResult;
       },
       toJson: (itemToJson != null || isEnum)
           ? (list) => list.map((e) {
@@ -457,6 +468,9 @@ final class ConfigBuilder {
     final isNullableValue = null is V;
     final keyPath = [...prefixPath, key];
     Object? lastValueErrorSource;
+    Object? cachedSource;
+    int? cachedRevision;
+    Map<K, V>? cachedValue;
 
     return _defineEntry<Map<K, V>>(
       key,
@@ -464,7 +478,15 @@ final class ConfigBuilder {
       fromJson: (json) {
         if (json is! Map) {
           lastValueErrorSource = null;
+          cachedSource = null;
+          cachedRevision = null;
+          cachedValue = null;
           return unmodifiableDefault;
+        }
+
+        final currentRevision = engine.writeRevision;
+        if (identical(cachedSource, json) && cachedRevision == currentRevision) {
+          return cachedValue!;
         }
 
         final shouldReportErrors = !identical(lastValueErrorSource, json);
@@ -524,8 +546,12 @@ final class ConfigBuilder {
             result[k] = v as V;
           }
         }
+        final unmodifiableResult = Map<K, V>.unmodifiable(result);
         lastValueErrorSource = hadValueError ? json : null;
-        return Map.unmodifiable(result);
+        cachedSource = json;
+        cachedRevision = currentRevision;
+        cachedValue = unmodifiableResult;
+        return unmodifiableResult;
       },
       toJson: (map) => map.map((k, v) {
         final jsonKey = k is Enum ? k.name : k.toString();
@@ -593,14 +619,10 @@ final class ConfigEntry<T> {
   /// Updating this property writes to memory immediately and schedules a
   /// debounced disk save.
   T get value {
-    if (!_engine.containsKey(keyPath)) {
-      _lastFromJsonErrorValue = null;
-      return defaultValue;
-    }
     final keyValue = _engine.read(keyPath);
     if (keyValue == null) {
       _lastFromJsonErrorValue = null;
-      if (null is T) return null as T;
+      if (null is T && _engine.containsKey(keyPath)) return null as T;
       return defaultValue;
     }
     if (fromJson != null) {

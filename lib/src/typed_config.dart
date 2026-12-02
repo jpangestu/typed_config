@@ -103,7 +103,7 @@ abstract base class TypedConfig {
     // Retry briefly to handle transient file lock contention (especially on Windows)
     for (int attempt = 0; attempt < 3; attempt++) {
       try {
-        rawBytes = await configFile.readAsBytes();
+        rawBytes = await configFile.absolute.readAsBytes();
         break;
       } on PathNotFoundException {
         isFileExist = false;
@@ -111,7 +111,7 @@ abstract base class TypedConfig {
         break;
       } on FileSystemException catch (e, s) {
         if (attempt == 2) {
-          onLog?.call('[typed_config] Failed to read ${configFile.path}: $e');
+          onLog?.call('[typed_config] Failed to read ${configFile.absolute.path}: $e');
           onError?.call(e, s);
           rethrow;
         }
@@ -132,12 +132,12 @@ abstract base class TypedConfig {
         if (decodedJson is Map<String, dynamic>) {
           inMemoryCache = decodedJson;
           initialDiskContent = rawJson;
-          onLog?.call('[typed_config] Loaded configuration from ${configFile.path}');
+          onLog?.call('[typed_config] Loaded configuration from ${configFile.absolute.path}');
         } else {
           onLog?.call(
             '[typed_config] File content is not a JSON object. Starting with defaults.',
           );
-          await _quarantineFile(configFile, onLog: onLog, onError: onError);
+          await _quarantineFile(configFile.absolute, onLog: onLog, onError: onError);
           onError?.call(
             const FormatException('Config file content is not a JSON object.'),
             StackTrace.current,
@@ -145,15 +145,15 @@ abstract base class TypedConfig {
         }
       } on FormatException catch (e, s) {
         onLog?.call(
-          '[typed_config] Corrupted config file ${configFile.path}. Starting with defaults.',
+          '[typed_config] Corrupted config file ${configFile.absolute.path}. Starting with defaults.',
         );
-        await _quarantineFile(configFile, onLog: onLog, onError: onError);
+        await _quarantineFile(configFile.absolute, onLog: onLog, onError: onError);
         onError?.call(e, s);
       }
     }
 
     final engine = ConfigEngine(
-      storedConfigFile: configFile,
+      storedConfigFile: configFile.absolute,
       inMemoryCache: inMemoryCache,
       initialDiskContent: initialDiskContent,
       schemaVersion: schemaVersion,
