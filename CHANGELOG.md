@@ -1,3 +1,18 @@
+## 0.3.0
+
+### Breaking Changes
+- **Nested groups now must use `ConfigGroup`**: Added `ConfigGroup` with scoped `resetAll()` and restricted `builder.group()` to subclasses of `ConfigGroup`.
+- **Synchronous `resetAll()`**: Changed `TypedConfig.resetAll()` and `ConfigGroup.resetAll()` from `Future<void>` to `void` with debounced saves.
+- **Renamed `saveDefaultValue` → `saveDefaultValues`**: Updated option name in `TypedConfig.initialize()` and `TypedConfig.inMemory()`.
+
+### Features & Improvements
+- Added `TypedConfig.isDisposed`, `TypedConfig.defaultSaveDefaultValues`, and `TypedConfig.defaultDebounceDuration`.
+- Added runtime validation (`ArgumentError`) for `schemaVersion`, `migrations` keys, and `ConfigBuilder` definitions, and guarded post-`dispose()` writes with `StateError`.
+- Reported custom deserializer failures via `onLog` / `onError`.
+- Improved collection read performance, `ConfigEntry.changes` deduplication, disk persistence, file watching, and migration safety.
+- Expanded `example/typed_config_example.dart` and improved documentation.
+
+
 ## 0.2.5
 
 - Add `builder.defineMap()` for Map config support.

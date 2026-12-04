@@ -1,0 +1,8 @@
+# Build, tool, and generated artifacts
+.dart_tool/
+pubspec.lock
+doc/
+*.exe
+
+# Benchmarks (available on GitHub, omitted from published package)
+benchmark/
