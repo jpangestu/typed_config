@@ -76,7 +76,16 @@ Future<void> writeJsonFile(File file, Object data, {bool bom = false}) async {
 Future<void> atomicWriteFile(File file, String content) async {
   final tmp = File('${file.path}.atomic.tmp');
   await tmp.writeAsString(content, flush: true);
-  await tmp.rename(file.path);
+  // Brief retry handles transient Windows file-lock contention during concurrent watcher reads.
+  for (var attempt = 0; attempt < 5; attempt++) {
+    try {
+      await tmp.rename(file.path);
+      return;
+    } on FileSystemException {
+      if (attempt == 4) rethrow;
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+    }
+  }
 }
 
 /// Polls [condition] until it returns `true` or throws a [TimeoutException].

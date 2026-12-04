@@ -4,6 +4,13 @@ import 'package:typed_config/typed_config.dart';
 import 'helpers/test_helpers.dart';
 import 'helpers/test_schemas.dart';
 
+final class _TopTypeConfig extends TypedConfig {
+  _TopTypeConfig(super.builder);
+
+  late final obj = builder.define<Object?>('obj', null);
+  late final dyn = builder.define<dynamic>('dyn', 'default');
+}
+
 void main() {
   group('Scalars, enums, custom objects & nullability', () {
     test('returns defaults when keys are absent and persists updates in memory', () {
@@ -195,6 +202,51 @@ void main() {
       expect(config.origin.value, equals(const Point(0, 0)));
       expect(events.errors, hasLength(2));
       expect(events.errors.last.$1, isA<FormatException>());
+    });
+
+    test('returns deeply unmodifiable views for Object? and dynamic entries holding collections',
+        () {
+      final config = trackConfig(
+        TypedConfig.inMemory(
+          create: _TopTypeConfig.new,
+          initialData: const {
+            'obj': {
+              'nested': [1, 2],
+            },
+            'dyn': [
+              {'flag': true},
+            ],
+          },
+        ),
+      );
+
+      final objMap = config.obj.value! as Map<String, dynamic>;
+      expect(() => objMap['added'] = true, throwsUnsupportedError);
+      expect(() => (objMap['nested'] as List).add(3), throwsUnsupportedError);
+      expect((config.obj.value! as Map<String, dynamic>)['nested'], equals([1, 2]));
+
+      final dynList = config.dyn.value as List<dynamic>;
+      expect(() => dynList.add('x'), throwsUnsupportedError);
+      expect(() => (dynList.first as Map)['flag'] = false, throwsUnsupportedError);
+      expect(((config.dyn.value as List<dynamic>).first as Map)['flag'], isTrue);
+
+      // Written mutable collections are also isolated and returned as unmodifiable views.
+      final mutableMap = <String, dynamic>{
+        'items': <int>[10, 20],
+      };
+      config.obj.value = mutableMap;
+      (mutableMap['items'] as List<int>).add(30);
+      expect((config.obj.value! as Map<String, dynamic>)['items'], equals([10, 20]));
+      expect(
+        () => ((config.obj.value! as Map<String, dynamic>)['items'] as List).add(99),
+        throwsUnsupportedError,
+      );
+
+      // Scalars continue to round-trip normally.
+      config.obj.value = 42;
+      config.dyn.value = 'hello';
+      expect(config.obj.value, equals(42));
+      expect(config.dyn.value, equals('hello'));
     });
 
     test('formats ConfigEntry.toString cleanly', () {

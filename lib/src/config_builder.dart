@@ -653,7 +653,7 @@ final class ConfigEntry<T> {
         return defaultValue;
       }
     }
-    if (keyValue is T) return keyValue;
+    if (keyValue is T) return _deepUnmodifiable<T>(keyValue);
 
     // At this point, the only valid case left is when T is double or double? but the value
     // was decoded as an integer (e.g. 2 instead of 2.0), so we coerce it to double.
