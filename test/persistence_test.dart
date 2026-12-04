@@ -25,7 +25,7 @@ void main() {
       expect(config.username.value, equals('guest'));
     });
 
-    test('persists full defaults on initialize when saveDefaultValue is true', () async {
+    test('persists full defaults on initialize when saveDefaultValues is true', () async {
       final dir = createTempDir();
       final file = tempFile(dir);
 
@@ -33,7 +33,7 @@ void main() {
         await TypedConfig.initialize(
           configFile: file,
           create: BasicConfig.new,
-          saveDefaultValue: true,
+          saveDefaultValues: true,
         ),
       );
 
@@ -76,7 +76,7 @@ void main() {
       expect(config.audio.volume.value, equals(0.4));
     });
 
-    test('preserves existing overrides and fills missing defaults when saveDefaultValue is true',
+    test('preserves existing overrides and fills missing defaults when saveDefaultValues is true',
         () async {
       final dir = createTempDir();
       final file = tempFile(dir);
@@ -90,7 +90,7 @@ void main() {
         await TypedConfig.initialize(
           configFile: file,
           create: BasicConfig.new,
-          saveDefaultValue: true,
+          saveDefaultValues: true,
         ),
       );
 
@@ -182,7 +182,7 @@ void main() {
         await TypedConfig.initialize(
           configFile: collFile,
           create: CollectionConfig.new,
-          saveDefaultValue: true,
+          saveDefaultValues: true,
         ),
       );
       coll1.tags.value = ['one', 'two'];
@@ -339,7 +339,7 @@ void main() {
         await TypedConfig.initialize(
           configFile: file,
           create: BasicConfig.new,
-          saveDefaultValue: true,
+          saveDefaultValues: true,
           debounceDuration: const Duration(milliseconds: 20),
           onLog: events.onLog,
         ),

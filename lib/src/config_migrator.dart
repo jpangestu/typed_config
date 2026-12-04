@@ -1,6 +1,4 @@
-import 'package:collection/collection.dart';
-import 'package:meta/meta.dart';
-import 'package:typed_config/src/config_engine.dart';
+part of 'typed_config.dart';
 
 /// Function signature for schema migration handlers.
 typedef MigrationHandler = void Function(ConfigMigrator migrator);
@@ -19,8 +17,7 @@ final class ConfigMigrator {
   final int toVersion;
 
   /// Creates a [ConfigMigrator] backed by [configEngine].
-  @internal
-  ConfigMigrator({
+  ConfigMigrator._({
     required ConfigEngine configEngine,
     required this.fromVersion,
     required this.toVersion,

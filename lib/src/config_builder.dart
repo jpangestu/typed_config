@@ -1,7 +1,4 @@
-import 'package:collection/collection.dart';
-import 'package:meta/meta.dart';
-import 'package:typed_config/src/config_engine.dart';
-import 'package:typed_config/src/typed_config.dart';
+part of 'typed_config.dart';
 
 enum _KeyKind { entry, group }
 
@@ -10,28 +7,26 @@ enum _KeyKind { entry, group }
 /// Used during application setup to declare strongly-typed [ConfigEntry] instances
 /// and organized domain-driven [group]s with automatic key path prefixing.
 final class ConfigBuilder {
-  @internal
-  final ConfigEngine engine;
+  final ConfigEngine _engine;
 
   /// The hierarchical key path segments prepended to entries defined in this builder.
-  @internal
-  final List<String> prefixPath;
+  final List<String> _prefixPath;
 
   final Map<String, _KeyKind> _definedKeys = {};
 
   /// Creates a [ConfigBuilder] with the given [engine] and [prefixPath].
-  @internal
-  ConfigBuilder({
-    required this.engine,
-    required this.prefixPath,
-  });
+  ConfigBuilder._({
+    required ConfigEngine engine,
+    required List<String> prefixPath,
+  })  : _prefixPath = prefixPath,
+        _engine = engine;
 
   void _validateKey(String key, {required String parameterName}) {
     if (key.trim().isEmpty) {
       throw ArgumentError.value(key, parameterName, 'must not be empty or whitespace-only');
     }
 
-    if (prefixPath.isEmpty && key == TypedConfig.schemaVersionKey) {
+    if (_prefixPath.isEmpty && key == TypedConfig.schemaVersionKey) {
       throw ArgumentError.value(
         key,
         parameterName,
@@ -41,7 +36,7 @@ final class ConfigBuilder {
 
     final existing = _definedKeys[key];
     if (existing != null) {
-      final fullPath = [...prefixPath, key];
+      final fullPath = [..._prefixPath, key];
       throw ArgumentError.value(
         key,
         parameterName,
@@ -58,22 +53,22 @@ final class ConfigBuilder {
   }) {
     _validateKey(key, parameterName: 'key');
 
-    final keyPath = [...prefixPath, key];
+    final keyPath = [..._prefixPath, key];
     final dynamic encodedDefault =
         defaultValue != null && toJson != null ? toJson(defaultValue) : defaultValue;
 
-    if (engine.saveDefaultValue) {
-      engine.writeDefault(keyPath, encodedDefault);
+    if (_engine.saveDefaultValues) {
+      _engine.writeDefault(keyPath, encodedDefault);
     } else {
       validateJsonValue(encodedDefault);
     }
 
     _definedKeys[key] = _KeyKind.entry;
 
-    return ConfigEntry(
+    return ConfigEntry._(
       keyPath: keyPath,
       defaultValue: defaultValue,
-      engine: engine,
+      engine: _engine,
       fromJson: fromJson,
       toJson: toJson,
     );
@@ -269,7 +264,7 @@ final class ConfigBuilder {
       itemFromJson == null ? defaultValue.map(_deepUnmodifiable<T>) : defaultValue,
     );
     final isNullable = null is T;
-    final keyPath = [...prefixPath, key];
+    final keyPath = [..._prefixPath, key];
     Object? cachedSource;
     List<T>? cachedValue;
 
@@ -298,7 +293,7 @@ final class ConfigBuilder {
             try {
               items.add(itemFromJson(rawItem));
             } catch (e, s) {
-              engine.reportError(
+              _engine.reportError(
                 'Failed to deserialize item at index $i for list entry $keyPath: $e',
                 e,
                 s,
@@ -462,7 +457,7 @@ final class ConfigBuilder {
           : defaultValue,
     );
     final isNullableValue = null is V;
-    final keyPath = [...prefixPath, key];
+    final keyPath = [..._prefixPath, key];
     Object? lastValueErrorSource;
     Object? cachedSource;
     int? cachedRevision;
@@ -480,7 +475,7 @@ final class ConfigBuilder {
           return unmodifiableDefault;
         }
 
-        final currentRevision = engine.writeRevision;
+        final currentRevision = _engine.writeRevision;
         if (identical(cachedSource, json) && cachedRevision == currentRevision) {
           return cachedValue!;
         }
@@ -509,7 +504,7 @@ final class ConfigBuilder {
             } catch (e, s) {
               hadValueError = true;
               if (shouldReportErrors) {
-                engine.reportError(
+                _engine.reportError(
                   'Failed to deserialize value for key "$rawKey" in map entry $keyPath: $e',
                   e,
                   s,
@@ -573,41 +568,40 @@ final class ConfigBuilder {
     _validateKey(name, parameterName: 'name');
     _definedKeys[name] = _KeyKind.group;
 
-    return create(ConfigBuilder(engine: engine, prefixPath: [...prefixPath, name]));
+    return create(ConfigBuilder._(engine: _engine, prefixPath: [..._prefixPath, name]));
   }
 }
 
-/// The typed bridge between the application schema and the untyped [ConfigEngine].
+/// The typed bridge between the application schema and the underlying storage engine.
 ///
 /// [ConfigEntry] represents a leaf node in the configuration tree.
 final class ConfigEntry<T> {
   /// The hierarchical sequence of keys identifying this entry in storage.
-  @internal
-  final List<String> keyPath;
+  final List<String> _keyPath;
 
   /// The fallback value used when the setting is missing from storage or corrupted.
   final T defaultValue;
 
   /// Optional converter from raw JSON values (`Map`, `List`, `String`, `bool`) to type [T].
-  @internal
-  final T Function(dynamic json)? fromJson;
+  final T Function(dynamic json)? _fromJson;
 
   /// Optional converter from type [T] to JSON-serializable values.
-  @internal
-  final dynamic Function(T value)? toJson;
+  final dynamic Function(T value)? _toJson;
 
   final ConfigEngine _engine;
   Object? _lastFromJsonErrorValue;
 
   /// Creates a [ConfigEntry] bound to [keyPath] and backed by [engine].
-  @internal
-  ConfigEntry({
-    required this.keyPath,
+  ConfigEntry._({
+    required List<String> keyPath,
     required this.defaultValue,
     required ConfigEngine engine,
-    this.fromJson,
-    this.toJson,
-  }) : _engine = engine;
+    T Function(dynamic)? fromJson,
+    dynamic Function(T)? toJson,
+  })  : _toJson = toJson,
+        _fromJson = fromJson,
+        _keyPath = keyPath,
+        _engine = engine;
 
   /// The current value of this configuration setting.
   ///
@@ -615,22 +609,22 @@ final class ConfigEntry<T> {
   /// Updating this property writes to memory immediately and schedules a
   /// debounced disk save.
   T get value {
-    final keyValue = _engine.read(keyPath);
+    final keyValue = _engine.read(_keyPath);
     if (keyValue == null) {
       _lastFromJsonErrorValue = null;
-      if (null is T && _engine.containsKey(keyPath)) return null as T;
+      if (null is T && _engine.containsKey(_keyPath)) return null as T;
       return defaultValue;
     }
-    if (fromJson != null) {
+    if (_fromJson != null) {
       try {
-        final decoded = fromJson!(keyValue);
+        final decoded = _fromJson(keyValue);
         _lastFromJsonErrorValue = null;
         return decoded;
       } catch (e, s) {
         if (!identical(_lastFromJsonErrorValue, keyValue)) {
           _lastFromJsonErrorValue = keyValue;
           _engine.reportError(
-            'Failed to deserialize entry at $keyPath: $e',
+            'Failed to deserialize entry at $_keyPath: $e',
             e,
             s,
           );
@@ -650,16 +644,19 @@ final class ConfigEntry<T> {
   }
 
   set value(T newValue) {
-    final dynamic encodedValue = newValue != null && toJson != null ? toJson!(newValue) : newValue;
-    _engine.write(keyPath, encodedValue);
+    final dynamic encodedValue = newValue != null && _toJson != null ? _toJson(newValue) : newValue;
+    _engine.write(_keyPath, encodedValue);
   }
 
-  /// Revert this entry value back to [defaultValue].
+  /// Reverts this entry back to [defaultValue].
+  ///
+  /// When `saveDefaultValues` is `false` (the default), removes this key from disk.
+  /// When `true`, writes [defaultValue] to disk.
   void reset() {
-    if (_engine.saveDefaultValue) {
+    if (_engine.saveDefaultValues) {
       value = defaultValue;
     } else {
-      _engine.remove(keyPath);
+      _engine.remove(_keyPath);
     }
   }
 
@@ -679,7 +676,7 @@ final class ConfigEntry<T> {
   /// upon initial subscription.
   late final Stream<T> changes = Stream<T>.multi((controller) {
     var lastValue = value;
-    final sub = _engine.watchKey(keyPath).listen(
+    final sub = _engine.watchKey(_keyPath).listen(
       (_) {
         final current = value;
         if (!const DeepCollectionEquality().equals(lastValue, current)) {
@@ -694,7 +691,7 @@ final class ConfigEntry<T> {
   }, isBroadcast: true);
 
   @override
-  String toString() => 'ConfigEntry<$T>($keyPath: $value)';
+  String toString() => 'ConfigEntry<$T>($_keyPath: $value)';
 }
 
 /// Recursively wraps nested [Map] and [List] values in unmodifiable views

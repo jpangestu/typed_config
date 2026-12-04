@@ -112,7 +112,7 @@ final class UiConfig extends ConfigGroup {
 ```
 
 > [!WARNING]
-> **Avoid `late final`:** If you intend to save all of the default values to disk (`saveDefaultValue: true`), do not declare entries with `late final`. Because Dart evaluates `late` fields lazily upon first access, entries cannot register their default values at startup.
+> **Avoid `late final`:** If you intend to save all of the default values to disk (`saveDefaultValues: true`), do not declare entries with `late final`. Because Dart evaluates `late` fields lazily upon first access, entries cannot register their default values at startup.
 </details>
 
 ### 2. Initialize once in `main()`
@@ -130,7 +130,7 @@ void main() async {
     configFile: configFile,
     watchConfigFile: false,
     create: AppConfig.new,
-    saveDefaultValue: false,
+    saveDefaultValues: false,
     schemaVersion: 1,
   );
 
@@ -185,8 +185,8 @@ void main() {
 >
 > - **Adding a new setting?** You do **not** need a migration or version bump. Absent keys automatically return their `defaultValue`.
 > - **Changing a default value in code?**
->   - **With (`saveDefaultValue: false`):** No migration needed! Users who never modified the setting automatically inherit the new default from code.
->   - **With (`saveDefaultValue: true`):** If you want existing users to adopt the new default, increment `schemaVersion` and update the old value in a migration (since the old default was written to their disk file).
+>   - **With (`saveDefaultValues: false`):** No migration needed! Users who never modified the setting automatically inherit the new default from code.
+>   - **With (`saveDefaultValues: true`):** If you want existing users to adopt the new default, increment `schemaVersion` and update the old value in a migration (since the old default was written to their disk file).
 > - **Renaming, restructuring, or converting types?** Increment `schemaVersion` and supply sequential `ConfigMigrator` handlers (v1 → v2 → v3):
 
 ```dart

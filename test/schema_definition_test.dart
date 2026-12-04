@@ -18,12 +18,12 @@ final class _DynamicGroup extends ConfigGroup {
 
 _DynamicSchema _buildInMemory(
   void Function(ConfigBuilder b) build, {
-  bool saveDefaultValue = false,
+  bool saveDefaultValues = false,
 }) {
   return trackConfig(
     TypedConfig.inMemory(
       create: (b) => _DynamicSchema(b, build),
-      saveDefaultValue: saveDefaultValue,
+      saveDefaultValues: saveDefaultValues,
     ),
   );
 }
@@ -457,20 +457,20 @@ void main() {
         () {
           expect(
             () =>
-                _buildInMemory((b) => b.define('bad', double.nan), saveDefaultValue: saveDefaults),
+                _buildInMemory((b) => b.define('bad', double.nan), saveDefaultValues: saveDefaults),
             throwsArgumentError,
           );
           expect(
             () => _buildInMemory(
               (b) => b.define('bad', double.infinity),
-              saveDefaultValue: saveDefaults,
+              saveDefaultValues: saveDefaults,
             ),
             throwsArgumentError,
           );
           expect(
             () => _buildInMemory(
               (b) => b.define('bad', double.negativeInfinity),
-              saveDefaultValue: saveDefaults,
+              saveDefaultValues: saveDefaults,
             ),
             throwsArgumentError,
           );
@@ -482,14 +482,14 @@ void main() {
                 fromJson: Point.fromJson,
                 toJson: (_) => DateTime(2025),
               ),
-              saveDefaultValue: saveDefaults,
+              saveDefaultValues: saveDefaults,
             ),
             throwsArgumentError,
           );
           expect(
             () => _buildInMemory(
               (b) => b.defineList<double>('badList', [1.0, double.nan]),
-              saveDefaultValue: saveDefaults,
+              saveDefaultValues: saveDefaults,
             ),
             throwsArgumentError,
           );
@@ -501,14 +501,14 @@ void main() {
                 itemFromJson: Point.fromJson,
                 itemToJson: (_) => DateTime(2025),
               ),
-              saveDefaultValue: saveDefaults,
+              saveDefaultValues: saveDefaults,
             ),
             throwsArgumentError,
           );
           expect(
             () => _buildInMemory(
               (b) => b.defineMap<String, double>('badMap', {'a': double.infinity}),
-              saveDefaultValue: saveDefaults,
+              saveDefaultValues: saveDefaults,
             ),
             throwsArgumentError,
           );
@@ -520,7 +520,7 @@ void main() {
                 valueFromJson: Point.fromJson,
                 valueToJson: (_) => DateTime(2025),
               ),
-              saveDefaultValue: saveDefaults,
+              saveDefaultValues: saveDefaults,
             ),
             throwsArgumentError,
           );
@@ -537,7 +537,7 @@ void main() {
         await expectLater(
           () => TypedConfig.initialize(
             configFile: file,
-            saveDefaultValue: true,
+            saveDefaultValues: true,
             debounceDuration: const Duration(milliseconds: 20),
             create: (b) => _DynamicSchema(b, (builder) {
               builder.define('ok', 'hello');

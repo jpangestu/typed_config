@@ -6,14 +6,11 @@ import 'package:collection/collection.dart';
 import 'package:meta/meta.dart';
 
 final class ConfigEngine {
-  static const defaultSaveDefaultValue = false;
-  static const defaultDebounceDuration = Duration(milliseconds: 300);
-
   // Configuration
   final File? _storedConfigFile;
   final int schemaVersion;
-  final bool saveDefaultValue;
-  final Duration debounceDuration;
+  final bool saveDefaultValues;
+  final Duration? debounceDuration;
   final void Function(String message)? onLog;
   final void Function(Object error, StackTrace stackTrace)? onError;
 
@@ -30,32 +27,44 @@ final class ConfigEngine {
   String? _lastFlushedContent;
   bool _isDisposed = false;
 
-  bool get _isCacheNeedsSave => _writeRevision != _flushedRevision;
-
   // External file watcher
   StreamSubscription<FileSystemEvent>? _configFileWatcherSub;
   Timer? _configFileReloadTimer;
   bool _isReloading = false;
   bool _reloadPending = false;
 
-  ConfigEngine({
-    File? storedConfigFile,
+  /// Creates a file-backed engine with debounced disk persistence.
+  ConfigEngine.onDisk({
+    required File storedConfigFile,
     required Map<String, dynamic> inMemoryCache,
     String? initialDiskContent,
     this.schemaVersion = 1,
-    this.saveDefaultValue = defaultSaveDefaultValue,
-    this.debounceDuration = defaultDebounceDuration,
+    required this.saveDefaultValues,
+    required Duration this.debounceDuration,
     this.onLog,
     this.onError,
-  })  : _storedConfigFile = storedConfigFile?.absolute,
+  })  : _storedConfigFile = storedConfigFile.absolute,
         _inMemoryCache = inMemoryCache,
         _lastFlushedContent = initialDiskContent;
+
+  /// Creates an in-memory engine with no disk persistence.
+  ConfigEngine.inMemory({
+    required Map<String, dynamic> inMemoryCache,
+    this.schemaVersion = 1,
+    required this.saveDefaultValues,
+    this.onLog,
+    this.onError,
+  })  : _storedConfigFile = null,
+        _inMemoryCache = inMemoryCache,
+        debounceDuration = null;
 
   /// Whether this configuration engine has been disposed.
   bool get isDisposed => _isDisposed;
 
   /// Whether the configuration file is actively being watched for external changes.
   bool get isWatchingConfigFile => _configFileWatcherSub != null;
+
+  bool get _isCacheNeedsSave => _writeRevision != _flushedRevision;
 
   /// Monotonic counter incremented on every in-memory write, removal, or reset.
   int get writeRevision => _writeRevision;
@@ -164,10 +173,10 @@ final class ConfigEngine {
     _writeRevision++;
   }
 
-  /// Write default value for [keyPath] if [saveDefaultValue] is true, cache it to [allEntriesDefaultValue].
+  /// Write default value for [keyPath] if [saveDefaultValues] is true, cache it to [allEntriesDefaultValue].
   void writeDefault(List<String> keyPath, dynamic encodedDefault) {
     _ensureNotDisposed();
-    if (!saveDefaultValue || keyPath.isEmpty) return;
+    if (!saveDefaultValues || keyPath.isEmpty) return;
 
     final copiedDefault = deepCopyJsonValue(encodedDefault);
     Map<String, dynamic> currentCache = _allEntryDefaultCache;
@@ -185,7 +194,7 @@ final class ConfigEngine {
     }
     currentCache[keyPath.last] = copiedDefault;
 
-    if (saveDefaultValue && !containsKey(keyPath)) {
+    if (saveDefaultValues && !containsKey(keyPath)) {
       write(keyPath, copiedDefault);
     }
   }
@@ -222,13 +231,13 @@ final class ConfigEngine {
     }
   }
 
-  /// Reset all entries to defaults if [saveDefaultValue] is true or clears it if not.
+  /// Reset all entries to defaults if [saveDefaultValues] is true or clears it if not.
   void resetAll() {
     _ensureNotDisposed();
     _inMemoryCache.clear();
 
     // If saving defaults, restore the defaults template
-    if (saveDefaultValue && _allEntryDefaultCache.isNotEmpty) {
+    if (saveDefaultValues && _allEntryDefaultCache.isNotEmpty) {
       _inMemoryCache.addAll(deepCopyJsonValue(_allEntryDefaultCache) as Map<String, dynamic>);
     }
 
@@ -239,13 +248,13 @@ final class ConfigEngine {
     _debouncedSave();
   }
 
-  /// Resets all entries under [keyPath] to defaults if [saveDefaultValue] is true,
+  /// Resets all entries under [keyPath] to defaults if [saveDefaultValues] is true,
   /// or removes the group subtree from storage if not.
   void resetGroup(List<String> keyPath) {
     _ensureNotDisposed();
     if (keyPath.isEmpty) return;
 
-    if (saveDefaultValue) {
+    if (saveDefaultValues) {
       dynamic groupDefaults = _allEntryDefaultCache;
       for (final segment in keyPath) {
         if (groupDefaults is! Map) {
@@ -446,10 +455,11 @@ final class ConfigEngine {
   }
 
   void _debouncedSave() {
-    if (_storedConfigFile == null || _isDisposed) return;
+    final delay = debounceDuration;
+    if (_storedConfigFile == null || delay == null || _isDisposed) return;
 
     _debouncedTimer?.cancel();
-    _debouncedTimer = Timer(debounceDuration, () {
+    _debouncedTimer = Timer(delay, () {
       // Errors are logged and forwarded to onError inside flush(); absorb here
       // so background debounced saves never surface as unhandled errors.
       flush().catchError((Object _) {});
@@ -607,7 +617,6 @@ final class ConfigEngine {
 /// Resolves symlinks on the parent directory (when it exists), collapses `.`, `..`,
 /// mixed separators, and duplicate slashes, and lowercases on Windows where file
 /// system paths are case-insensitive.
-@internal
 String normalizeFilePath(String path) {
   final preNormalized = Uri.file(File(path).absolute.path).normalizePath().toFilePath();
   final file = File(preNormalized);
@@ -635,7 +644,6 @@ String normalizeFilePath(String path) {
 /// Throws an [ArgumentError] for non-finite [double] values (`NaN`, `Infinity`, `-Infinity`)
 /// or unsupported runtime types (anything other than `null`, `bool`, `int`, `double`, `String`,
 /// `List`, or `Map`).
-@internal
 void validateJsonValue(dynamic value) {
   if (value == null || value is bool || value is int || value is String) {
     return;
@@ -674,7 +682,6 @@ void validateJsonValue(dynamic value) {
 ///
 /// Throws an [ArgumentError] if a non-finite [double] (`NaN`, `Infinity`, `-Infinity`) or
 /// non-JSON-serializable object is encountered.
-@internal
 dynamic deepCopyJsonValue(dynamic value) {
   if (value == null || value is bool || value is int || value is String) {
     return value;
@@ -704,7 +711,6 @@ dynamic deepCopyJsonValue(dynamic value) {
 }
 
 /// Recursively computes which key paths changed between [oldMap] and [newMap].
-@internal
 @visibleForTesting
 List<List<String>> diffKeyPaths(
   Map<String, dynamic> oldMap,

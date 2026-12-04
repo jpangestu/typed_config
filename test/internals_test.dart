@@ -3,7 +3,7 @@ import 'dart:io';
 
 import 'package:test/test.dart';
 import 'package:typed_config/src/config_engine.dart';
-import 'package:typed_config/src/config_migrator.dart';
+import 'package:typed_config/typed_config.dart';
 
 import 'helpers/test_helpers.dart';
 
@@ -275,33 +275,15 @@ void main() {
     });
   });
 
-  group('ConfigEngine & ConfigMigrator internals', () {
-    test('ConfigMigrator.raw directly marks engine dirty so flush persists raw-only edits',
-        () async {
-      final dir = createTempDir();
-      final file = tempFile(dir);
-      final engine = ConfigEngine(
-        storedConfigFile: file,
-        inMemoryCache: {'schemaVersion': 1, 'username': 'before'},
-      );
-      addTearDown(engine.dispose);
-
-      final initialRevision = engine.writeRevision;
-      final migrator = ConfigMigrator(configEngine: engine, fromVersion: 1, toVersion: 2);
-      migrator.raw['username'] = 'afterDirectRaw';
-
-      expect(engine.writeRevision, greaterThan(initialRevision));
-      await engine.flush();
-      expect(readJsonFile(file)['username'], equals('afterDirectRaw'));
-    });
-
+  group('ConfigEngine internals', () {
     test('handles writeFirst in-place update, non-String intermediate maps, and empty keyPaths',
         () {
-      final engine = ConfigEngine(
+      final engine = ConfigEngine.inMemory(
         inMemoryCache: {
           'schemaVersion': 1,
           'audio': <dynamic, dynamic>{'muted': false},
         },
+        saveDefaultValues: TypedConfig.defaultSaveDefaultValues,
       );
       addTearDown(engine.dispose);
 
@@ -334,7 +316,12 @@ void main() {
       final missingSub = Directory('${dir.path}${Platform.pathSeparator}created_by_watch');
       final file = File('${missingSub.path}${Platform.pathSeparator}config.json');
 
-      final engine = ConfigEngine(storedConfigFile: file, inMemoryCache: {});
+      final engine = ConfigEngine.onDisk(
+        storedConfigFile: file,
+        inMemoryCache: {},
+        saveDefaultValues: TypedConfig.defaultSaveDefaultValues,
+        debounceDuration: TypedConfig.defaultDebounceDuration,
+      );
       addTearDown(engine.dispose);
 
       expect(engine.isWatchingConfigFile, isFalse);
@@ -366,9 +353,10 @@ void main() {
       }
 
       final events = EventLog();
-      final engine = ConfigEngine(
+      final engine = ConfigEngine.onDisk(
         storedConfigFile: file,
         inMemoryCache: {'schemaVersion': 1, 'retries': 0},
+        saveDefaultValues: TypedConfig.defaultSaveDefaultValues,
         debounceDuration: const Duration(hours: 1),
         onLog: events.onLog,
         onError: events.onError,

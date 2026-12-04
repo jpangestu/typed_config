@@ -428,7 +428,7 @@ void main() {
       );
     });
 
-    test('invalidates cached list/map views on write and reset', () async {
+    test('invalidates cached list/map views on write and reset', () {
       final config = trackConfig(TypedConfig.inMemory(create: CollectionConfig.new));
 
       // Prime caches on stored data.
@@ -458,7 +458,7 @@ void main() {
       config.labels.value = {'k': 'v3'};
       expect(config.tags.value, equals(['v3']));
       expect(config.labels.value, equals({'k': 'v3'}));
-      await config.resetAll();
+      config.resetAll();
       expect(config.tags.value, equals(['alpha', 'beta']));
       expect(config.labels.value, equals({'env': 'prod'}));
     });
@@ -498,7 +498,7 @@ void main() {
       expect(collections.labels.isDefault, isTrue);
     });
 
-    test('resets entries and groups properly when saveDefaultValue is false and prunes empty maps',
+    test('resets entries and groups properly when saveDefaultValues is false and prunes empty maps',
         () async {
       final dir = createTempDir();
       final file = tempFile(dir);
@@ -506,7 +506,7 @@ void main() {
         await TypedConfig.initialize(
           configFile: file,
           create: BasicConfig.new,
-          saveDefaultValue: false,
+          saveDefaultValues: false,
         ),
       );
 
@@ -518,7 +518,8 @@ void main() {
       expect(readJsonFile(file)['audio'], isA<Map>());
 
       // Resetting a nested group prunes only that nested group, leaving sibling audio entries intact.
-      await config.audio.equalizer.resetAll();
+      config.audio.equalizer.resetAll();
+      await config.flush();
       final afterNestedGroupReset = readJsonFile(file);
       expect((afterNestedGroupReset['audio'] as Map).containsKey('equalizer'), isFalse);
       expect((afterNestedGroupReset['audio'] as Map)['volume'], equals(0.2));
@@ -533,26 +534,29 @@ void main() {
       expect((readJsonFile(file)['audio'] as Map).containsKey('equalizer'), isFalse);
 
       // Resetting group prunes entire 'audio' subtree while leaving root entries intact.
-      await config.audio.resetAll();
+      config.audio.resetAll();
+      await config.flush();
       final afterGroupReset = readJsonFile(file);
       expect(afterGroupReset.containsKey('audio'), isFalse);
       expect(afterGroupReset['username'], equals('alice'));
       expect(config.audio.volume.value, equals(0.75));
 
       // Resetting entire config removes overrides while preserving schemaVersion.
-      await config.resetAll();
+      config.resetAll();
+      await config.flush();
       expect(readJsonFile(file), equals({TypedConfig.schemaVersionKey: 1}));
       expect(config.username.value, equals('guest'));
     });
 
-    test('resets entries and groups to persisted defaults when saveDefaultValue is true', () async {
+    test('resets entries and groups to persisted defaults when saveDefaultValues is true',
+        () async {
       final dir = createTempDir();
       final file = tempFile(dir);
       final config = trackConfig(
         await TypedConfig.initialize(
           configFile: file,
           create: BasicConfig.new,
-          saveDefaultValue: true,
+          saveDefaultValues: true,
         ),
       );
 
@@ -561,7 +565,7 @@ void main() {
       config.audio.equalizer.bass.value = 9.0;
       await config.flush();
 
-      // Individual entry.reset() writes defaultValue back to storage when saveDefaultValue is true.
+      // Individual entry.reset() writes defaultValue back to storage when saveDefaultValues is true.
       config.username.reset();
       config.audio.equalizer.bass.reset();
       await config.flush();
@@ -575,18 +579,54 @@ void main() {
       config.audio.equalizer.bass.value = 5.0;
       await config.flush();
 
-      await config.audio.resetAll();
+      config.audio.resetAll();
+      await config.flush();
       final afterGroupReset = readJsonFile(file);
       expect(afterGroupReset['username'], equals('bob'));
       expect((afterGroupReset['audio'] as Map)['volume'], equals(0.75));
       expect(((afterGroupReset['audio'] as Map)['equalizer'] as Map)['bass'], equals(0.0));
 
       // Config resetAll() restores all defaults and keeps schemaVersion at key index 0.
-      await config.resetAll();
+      config.resetAll();
+      await config.flush();
       final afterAllReset = readJsonFile(file);
       expect(afterAllReset.keys.first, equals(TypedConfig.schemaVersionKey));
       expect(afterAllReset['username'], equals('guest'));
       expect((afterAllReset['audio'] as Map)['volume'], equals(0.75));
+    });
+
+    test('debounces disk saves after group.resetAll() and config.resetAll()', () async {
+      final dir = createTempDir();
+      final file = tempFile(dir);
+      final config = trackConfig(
+        await TypedConfig.initialize(
+          configFile: file,
+          create: BasicConfig.new,
+          debounceDuration: const Duration(milliseconds: 30),
+        ),
+      );
+
+      config.username.value = 'alice';
+      config.audio.volume.value = 0.2;
+      await config.flush();
+
+      config.audio.resetAll();
+      expect(config.audio.volume.value, equals(0.75));
+      expect((readJsonFile(file)['audio'] as Map)['volume'], equals(0.2));
+
+      await waitUntil(
+        () => !readJsonFile(file).containsKey('audio'),
+        reason: 'Debounced save after group.resetAll() did not persist',
+      );
+
+      config.resetAll();
+      expect(config.username.value, equals('guest'));
+      expect(readJsonFile(file)['username'], equals('alice'));
+
+      await waitUntil(
+        () => !readJsonFile(file).containsKey('username'),
+        reason: 'Debounced save after config.resetAll() did not persist',
+      );
     });
 
     test('guards mutations after dispose() while keeping dispose() idempotent and reads safe',
@@ -605,8 +645,8 @@ void main() {
       // Mutations throw StateError.
       expect(() => config.username.value = 'bob', throwsStateError);
       expect(() => config.username.reset(), throwsStateError);
-      await expectLater(() => config.audio.resetAll(), throwsStateError);
-      await expectLater(() => config.resetAll(), throwsStateError);
+      expect(() => config.audio.resetAll(), throwsStateError);
+      expect(() => config.resetAll(), throwsStateError);
 
       // flush() is a no-op after dispose.
       await config.flush();

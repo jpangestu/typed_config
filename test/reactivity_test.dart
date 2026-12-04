@@ -143,7 +143,7 @@ void main() {
           final config = trackConfig(
             TypedConfig.inMemory(
               create: BasicConfig.new,
-              saveDefaultValue: saveDefaults,
+              saveDefaultValues: saveDefaults,
             ),
           );
 
@@ -171,7 +171,7 @@ void main() {
           expect(usernameEvents, isEmpty);
 
           // 2. Group resetAll()
-          await config.audio.resetAll();
+          config.audio.resetAll();
           await pumpEventQueue();
 
           expect(volumeEvents, equals([0.75]));
@@ -180,7 +180,7 @@ void main() {
           expect(mutedEvents, isEmpty);
 
           // 3. Config resetAll()
-          await config.resetAll();
+          config.resetAll();
           await pumpEventQueue();
 
           expect(usernameEvents, equals(['guest']));

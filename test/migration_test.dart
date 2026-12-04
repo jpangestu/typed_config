@@ -27,6 +27,70 @@ void main() {
       );
     });
 
+    test('rejects invalid migration target versions (< 2 or > schemaVersion)', () async {
+      for (final badKey in [-1, 0, 1]) {
+        expect(
+          () => TypedConfig.inMemory(
+            create: BasicConfig.new,
+            schemaVersion: 2,
+            migrations: {badKey: (_) {}},
+          ),
+          throwsArgumentError,
+          reason: 'Expected ArgumentError for migration key $badKey',
+        );
+      }
+
+      expect(
+        () => TypedConfig.inMemory(
+          create: BasicConfig.new,
+          schemaVersion: 1,
+          migrations: {2: (_) {}},
+        ),
+        throwsArgumentError,
+      );
+      expect(
+        () => TypedConfig.inMemory(
+          create: BasicConfig.new,
+          schemaVersion: 2,
+          migrations: {2: (_) {}, 3: (_) {}},
+        ),
+        throwsArgumentError,
+      );
+
+      final dir = createTempDir();
+      final file = tempFile(dir);
+      await expectLater(
+        () => TypedConfig.initialize(
+          configFile: file,
+          create: BasicConfig.new,
+          schemaVersion: 1,
+          migrations: {2: (_) {}},
+        ),
+        throwsArgumentError,
+      );
+      await expectLater(
+        () => TypedConfig.initialize(
+          configFile: file,
+          create: BasicConfig.new,
+          schemaVersion: 2,
+          migrations: {1: (_) {}},
+        ),
+        throwsArgumentError,
+      );
+      // Fails fast before touching disk.
+      expect(file.existsSync(), isFalse);
+
+      // Empty migrations map is still valid at schemaVersion 1.
+      final valid = trackConfig(
+        TypedConfig.inMemory(
+          create: BasicConfig.new,
+          schemaVersion: 1,
+          migrations: const {},
+        ),
+      );
+      expect(valid.username.value, equals('guest'));
+    });
+
     test('skips migrations on first setup and stamps schemaVersion at key index 0', () async {
       var ran = false;
       final dir = createTempDir();
@@ -36,7 +100,7 @@ void main() {
         await TypedConfig.initialize(
           configFile: file,
           create: BasicConfig.new,
-          saveDefaultValue: true,
+          saveDefaultValues: true,
           schemaVersion: 3,
           migrations: {
             2: (_) => ran = true,
@@ -138,7 +202,7 @@ void main() {
       }
     });
 
-    test('preserves migrated values and populates missing defaults when saveDefaultValue is true',
+    test('preserves migrated values and populates missing defaults when saveDefaultValues is true',
         () async {
       final dir = createTempDir();
       final file = tempFile(dir);
@@ -151,7 +215,7 @@ void main() {
         await TypedConfig.initialize(
           configFile: file,
           create: BasicConfig.new,
-          saveDefaultValue: true,
+          saveDefaultValues: true,
           schemaVersion: 2,
           migrations: {
             2: (m) => m.rename(['legacy_user'], ['username']),

@@ -745,7 +745,7 @@ Future<void> _runSection3StartupAndPersistence(Directory tempDir) async {
         activeConfig = await TypedConfig.initialize(
           configFile: firstLaunchFile,
           create: Settings.new,
-          saveDefaultValue: true,
+          saveDefaultValues: true,
         );
       },
       setUp: () {
@@ -804,7 +804,7 @@ Future<void> main() async {
     final seeded = await TypedConfig.initialize(
       configFile: seedFile,
       create: Settings.new,
-      saveDefaultValue: true,
+      saveDefaultValues: true,
     );
     seeded.dispose();
     _defaultSettingsRawJson = await seedFile.readAsString();

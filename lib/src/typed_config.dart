@@ -1,10 +1,14 @@
+library;
+
 import 'dart:convert';
 import 'dart:io' show File, FileSystemException, PathNotFoundException;
 
+import 'package:collection/collection.dart';
 import 'package:meta/meta.dart';
-import 'package:typed_config/src/config_builder.dart';
 import 'package:typed_config/src/config_engine.dart';
-import 'package:typed_config/src/config_migrator.dart';
+
+part 'config_builder.dart';
+part 'config_migrator.dart';
 
 // TODO: remove deprecated in 1.0
 @Deprecated('Use TypedConfig instead. Will be removed in 1.0.0.')
@@ -28,10 +32,13 @@ abstract base class ConfigGroup {
   /// Creates a configuration group bound to [builder].
   ConfigGroup(this.builder);
 
-  /// Resets all settings within this group back to their default values and immediately saves to disk.
-  Future<void> resetAll() async {
-    builder.engine.resetGroup(builder.prefixPath);
-    await builder.engine.flush();
+  /// Resets all configuration within this group (and its nested sub-groups)
+  /// back to their default values.
+  ///
+  /// When `saveDefaultValues` is `false` (the default), this group's keys are
+  /// removed from disk. When `true`, default values are written to disk.
+  void resetAll() {
+    builder._engine.resetGroup(builder._prefixPath);
   }
 }
 
@@ -57,6 +64,12 @@ abstract base class TypedConfig {
   /// Key used in root storage to track schema version for migrations.
   static const String schemaVersionKey = 'schemaVersion';
 
+  /// Default value for the `saveDefaultValues` option in [initialize] and [inMemory].
+  static const bool defaultSaveDefaultValues = false;
+
+  /// Default debounce delay before persisting in-memory changes to disk in [initialize].
+  static const Duration defaultDebounceDuration = Duration(milliseconds: 300);
+
   /// Loads configuration from [configFile], falling back to defaults if missing.
   ///
   /// Pass your [TypedConfig] definition class to [create] and add migration changes if needed:
@@ -74,26 +87,24 @@ abstract base class TypedConfig {
   /// );
   /// ```
   ///
-  /// Changes to configs are debounced by [debounceDuration] (defaulting to 300ms)
-  /// before being atomically saved to disk.
+  /// Changes to configs are debounced by [debounceDuration] (defaulting to
+  /// [defaultDebounceDuration]) before being atomically saved to disk.
   ///
   /// Set [watchConfigFile] to `true` to watch [configFile] for external disk modifications.
   /// When edited, updates are reloaded into memory, and reactive [ConfigEntry.changes] streams
   /// fire automatically.
   static Future<T> initialize<T extends TypedConfig>({
     required File configFile,
-    bool watchConfigFile = false,
     required T Function(ConfigBuilder builder) create,
-    bool saveDefaultValue = ConfigEngine.defaultSaveDefaultValue,
+    bool watchConfigFile = false,
+    bool saveDefaultValues = defaultSaveDefaultValues,
     int schemaVersion = 1,
     Map<int, MigrationHandler>? migrations,
-    Duration debounceDuration = ConfigEngine.defaultDebounceDuration,
+    Duration debounceDuration = defaultDebounceDuration,
     void Function(String message)? onLog,
     void Function(Object error, StackTrace stackTrace)? onError,
   }) async {
-    if (schemaVersion < 1) {
-      throw ArgumentError.value(schemaVersion, 'schemaVersion', 'must be at least 1');
-    }
+    _validateSchemaAndMigrations(schemaVersion, migrations);
 
     var inMemoryCache = <String, dynamic>{};
     var isFileExist = true;
@@ -148,12 +159,12 @@ abstract base class TypedConfig {
       }
     }
 
-    final engine = ConfigEngine(
+    final engine = ConfigEngine.onDisk(
       storedConfigFile: configFile.absolute,
       inMemoryCache: inMemoryCache,
       initialDiskContent: initialDiskContent,
       schemaVersion: schemaVersion,
-      saveDefaultValue: saveDefaultValue,
+      saveDefaultValues: saveDefaultValues,
       debounceDuration: debounceDuration,
       onLog: onLog,
       onError: onError,
@@ -169,7 +180,7 @@ abstract base class TypedConfig {
         onError: onError,
       );
 
-      final builder = ConfigBuilder(engine: engine, prefixPath: const []);
+      final builder = ConfigBuilder._(engine: engine, prefixPath: const []);
       final userConfig = create.call(builder);
       await engine.flush();
 
@@ -202,15 +213,13 @@ abstract base class TypedConfig {
   static T inMemory<T extends TypedConfig>({
     required T Function(ConfigBuilder builder) create,
     Map<String, dynamic>? initialData,
-    bool saveDefaultValue = ConfigEngine.defaultSaveDefaultValue,
+    bool saveDefaultValues = defaultSaveDefaultValues,
     int schemaVersion = 1,
     Map<int, MigrationHandler>? migrations,
     void Function(String message)? onLog,
     void Function(Object error, StackTrace stackTrace)? onError,
   }) {
-    if (schemaVersion < 1) {
-      throw ArgumentError.value(schemaVersion, 'schemaVersion', 'must be at least 1');
-    }
+    _validateSchemaAndMigrations(schemaVersion, migrations);
 
     // Copy to prevent outside callers from modifying the map directly (which would bypass change
     // listeners and writing to disk) and to ensure the map is mutable if const was passed.
@@ -219,10 +228,10 @@ abstract base class TypedConfig {
         : <String, dynamic>{};
     onLog?.call('[typed_config] Initialized in-memory configuration.');
 
-    final engine = ConfigEngine(
+    final engine = ConfigEngine.inMemory(
       inMemoryCache: inMemoryCache,
       schemaVersion: schemaVersion,
-      saveDefaultValue: saveDefaultValue,
+      saveDefaultValues: saveDefaultValues,
       onLog: onLog,
       onError: onError,
     );
@@ -237,12 +246,39 @@ abstract base class TypedConfig {
         onError: onError,
       );
 
-      final builder = ConfigBuilder(engine: engine, prefixPath: const []);
+      final builder = ConfigBuilder._(engine: engine, prefixPath: const []);
 
       return create.call(builder);
     } catch (_) {
       engine.dispose(flush: false);
       rethrow;
+    }
+  }
+
+  static void _validateSchemaAndMigrations(
+    int schemaVersion,
+    Map<int, MigrationHandler>? migrations,
+  ) {
+    if (schemaVersion < 1) {
+      throw ArgumentError.value(schemaVersion, 'schemaVersion', 'must be at least 1');
+    }
+    if (migrations == null) return;
+
+    for (final targetVersion in migrations.keys) {
+      if (targetVersion < 2) {
+        throw ArgumentError.value(
+          targetVersion,
+          'migrations',
+          'migration target version must be at least 2',
+        );
+      }
+      if (targetVersion > schemaVersion) {
+        throw ArgumentError.value(
+          targetVersion,
+          'migrations',
+          'migration target version ($targetVersion) exceeds schemaVersion ($schemaVersion)',
+        );
+      }
     }
   }
 
@@ -319,7 +355,7 @@ abstract base class TypedConfig {
         final migrator = migrations?[i];
         if (migrator != null) {
           try {
-            migrator.call(ConfigMigrator(configEngine: engine, fromVersion: i - 1, toVersion: i));
+            migrator.call(ConfigMigrator._(configEngine: engine, fromVersion: i - 1, toVersion: i));
             onLog?.call('[typed_config] Migrated config schema from v${i - 1} to v$i.');
           } catch (e, s) {
             onLog?.call('[typed_config] Migration from v${i - 1} to v$i failed: $e');
@@ -344,23 +380,24 @@ abstract base class TypedConfig {
   }
 
   /// Whether [dispose] has been called on this configuration instance.
-  bool get isDisposed => builder.engine.isDisposed;
+  bool get isDisposed => builder._engine.isDisposed;
 
   /// Immediately persists all pending in-memory configuration changes to disk.
   Future<void> flush() async {
-    await builder.engine.flush();
+    await builder._engine.flush();
   }
 
-  /// Clears all stored in-memory configuration overrides and immediately saves to disk.
-  /// Preserves the configured schema version.
-  Future<void> resetAll() async {
-    builder.engine.resetAll();
-    builder.engine.writeFirst(schemaVersionKey, builder.engine.schemaVersion);
-    await flush();
+  /// Resets all configuration back to their default values.
+  ///
+  /// When `saveDefaultValues` is `false` (the default), all configuration are removed from disk.
+  /// When `true`, all default values are written to disk.
+  void resetAll() {
+    builder._engine.resetAll();
+    builder._engine.writeFirst(schemaVersionKey, builder._engine.schemaVersion);
   }
 
   /// Releases active timers, watchers, and streams, saving any pending changes synchronously.
   void dispose() {
-    builder.engine.dispose();
+    builder._engine.dispose();
   }
 }
