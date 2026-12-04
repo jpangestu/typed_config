@@ -5,8 +5,8 @@ typedef MigrationHandler = void Function(ConfigMigrator migrator);
 
 /// Context passed to migration functions to inspect and restructure stored configuration data.
 ///
-/// Provides helper methods to safely traverse, read, write, rename, and transform
-/// values across hierarchical key paths without manual null-checking.
+/// Provides helper methods to safely traverse, read, write, rename, and transform values across
+/// hierarchical key paths without manual null-checking.
 final class ConfigMigrator {
   final ConfigEngine _configEngine;
 
@@ -26,6 +26,8 @@ final class ConfigMigrator {
   /// The underlying raw in-memory JSON configuration map.
   ///
   /// Can be used directly for arbitrary map transformations not covered by helper methods.
+  /// Accessing this getter marks the configuration dirty so direct mutations are persisted on
+  /// flush.
   Map<String, dynamic> get raw {
     _configEngine.markDirty();
     return _configEngine.raw;
@@ -58,7 +60,8 @@ final class ConfigMigrator {
 
   /// Transforms the value at [keyPath] using [transformer].
   ///
-  /// Does nothing if [keyPath] does not exist.
+  /// The existing value is deep-copied before being passed to [transformer] so in-place mutations
+  /// do not leak if the callback throws. Does nothing if [keyPath] is empty or does not exist.
   void transform(List<String> keyPath, dynamic Function(dynamic oldValue) transformer) {
     if (keyPath.isEmpty || !containsKey(keyPath)) return;
 

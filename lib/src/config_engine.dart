@@ -88,8 +88,8 @@ final class ConfigEngine {
 
   /// Traverses [inMemoryCache] to read the value of leaf key in keyPath.
   ///
-  /// [keyPath] is the sequence of nested map keys leading to the target value
-  /// (e.g. `['audio', 'volume']` reaches `json['audio']['volume']`).
+  /// [keyPath] is the sequence of nested map keys leading to the target value (e.g. `['audio',
+  /// 'volume']` reaches `json['audio']['volume']`).
   dynamic read(List<String> keyPath) {
     dynamic current = _inMemoryCache;
 
@@ -173,7 +173,8 @@ final class ConfigEngine {
     _writeRevision++;
   }
 
-  /// Write default value for [keyPath] if [saveDefaultValues] is true, cache it to [allEntriesDefaultValue].
+  /// Write default value for [keyPath] if [saveDefaultValues] is true, cache it to
+  /// [allEntriesDefaultValue].
   void writeDefault(List<String> keyPath, dynamic encodedDefault) {
     _ensureNotDisposed();
     if (!saveDefaultValues || keyPath.isEmpty) return;
@@ -248,8 +249,8 @@ final class ConfigEngine {
     _debouncedSave();
   }
 
-  /// Resets all entries under [keyPath] to defaults if [saveDefaultValues] is true,
-  /// or removes the group subtree from storage if not.
+  /// Resets all entries under [keyPath] to defaults if [saveDefaultValues] is true, or removes the
+  /// group subtree from storage if not.
   void resetGroup(List<String> keyPath) {
     _ensureNotDisposed();
     if (keyPath.isEmpty) return;
@@ -291,8 +292,8 @@ final class ConfigEngine {
   ///
   /// Emits the `changedPath` whenever:
   /// - An exact match occurs (the entry at [keyPath] itself was modified or removed).
-  /// - A child key within [keyPath] is modified (e.g. editing `['shortcuts', 'save']`
-  ///   when watching `['shortcuts']`).
+  /// - A child key within [keyPath] is modified (e.g. editing `['shortcuts', 'save']` when watching
+  ///   `['shortcuts']`).
   /// - A parent group path is overwritten or removed (e.g. writing `['audio']` when watching
   ///   `['audio', 'volume']`).
   /// - All settings were cleared via [resetAll] (emitting an empty list `const []`).
@@ -311,8 +312,8 @@ final class ConfigEngine {
 
   /// Starts watching [storedConfigFile] for external modifications.
   ///
-  /// Watches the parent directory to detect in-place edits as well as atomic
-  /// file save (safe saves) performed by modern text editors.
+  /// Watches the parent directory to detect in-place edits as well as atomic file save (safe saves)
+  /// performed by modern text editors.
   void watchConfigFile({Duration debounceDuration = const Duration(milliseconds: 100)}) {
     final configFile = _storedConfigFile;
     if (_isDisposed || configFile == null || _configFileWatcherSub != null) return;
@@ -469,8 +470,8 @@ final class ConfigEngine {
   /// Persists pending in-memory configuration changes to disk immediately.
   ///
   /// Cancels any active debounce timer and atomically writes the in-memory cache. If a flush is
-  /// already in flight, awaits its completion (including any writes made before this call).
-  /// Does nothing if there are no unsaved changes or if running via `TypedConfig.inMemory()`.
+  /// already in flight, awaits its completion (including any writes made before this call). Does
+  /// nothing if there are no unsaved changes or if running via `TypedConfig.inMemory()`.
   ///
   /// Retries briefly on transient [FileSystemException]s before logging, reporting to [onError],
   /// and rethrowing the error.
@@ -614,9 +615,9 @@ final class ConfigEngine {
 
 /// Normalizes a file path for reliable cross-platform comparison.
 ///
-/// Resolves symlinks on the parent directory (when it exists), collapses `.`, `..`,
-/// mixed separators, and duplicate slashes, and lowercases on Windows where file
-/// system paths are case-insensitive.
+/// Resolves symlinks on the parent directory (when it exists), collapses `.`, `..`, mixed
+/// separators, and duplicate slashes, and lowercases on Windows where file system paths are
+/// case-insensitive.
 String normalizeFilePath(String path) {
   final preNormalized = Uri.file(File(path).absolute.path).normalizePath().toFilePath();
   final file = File(preNormalized);
@@ -641,8 +642,8 @@ String normalizeFilePath(String path) {
 
 /// Validates that [value] (and any nested [Map] / [List] entries) can be encoded as JSON.
 ///
-/// Throws an [ArgumentError] for non-finite [double] values (`NaN`, `Infinity`, `-Infinity`)
-/// or unsupported runtime types (anything other than `null`, `bool`, `int`, `double`, `String`,
+/// Throws an [ArgumentError] for non-finite [double] values (`NaN`, `Infinity`, `-Infinity`) or
+/// unsupported runtime types (anything other than `null`, `bool`, `int`, `double`, `String`,
 /// `List`, or `Map`).
 void validateJsonValue(dynamic value) {
   if (value == null || value is bool || value is int || value is String) {

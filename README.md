@@ -10,7 +10,7 @@ Manage and persist your application configs (or settings, or preferences, or wha
 | `Enum` | `builder.defineEnum('theme', ThemeMode.system, values: ThemeMode.values)` |
 | `List<T>` | `builder.defineList('tags', ['home', 'work'])` |
 | `Map<K, V>` | `builder.defineMap('shortcuts', {'save': 'Ctrl+S'})` |
-| Custom Objects (`DateTime`, classes) | `builder.define('user', user, fromJson: ..., toJson: ...)`|
+| Custom Objects (`DateTime`, classes, etc.) | `builder.define('user', user, fromJson: ..., toJson: ...)`|
 
 > **Note:** Custom object classes should override `==` and `hashCode` so `entry.isDefault` and `entry.changes` deduplication work accurately.
 
@@ -20,7 +20,7 @@ Manage and persist your application configs (or settings, or preferences, or wha
 - **Type-Safe:** Compile-time validation prevents type mismatches and eliminates manual casting.
 - **Synchronous Reads:** In-memory cache allows instant synchronous reads.
 - **Debounced Saves:** Non-blocking, debounced file writes prevent disk thrashing during rapid state updates.
-- **Domain Groups & Auto-Namespacing:** Organize configs into sub-groups (e.g., AudioConfig, UiConfig) that automatically serialize into clean, nested JSON on disk `{"audio": {"volume": 0.8}}`.
+- **Domain Groups & Auto-Namespacing:** Organize configs into sub-groups (e.g., `AudioConfig`, `UiConfig`) that automatically serialize into clean, nested JSON on disk `{"audio": {"volume": 0.8}}`.
 - **Schema Migrations:** Safely migrate configuration schemas sequentially between app releases (v1 → v2).
 - **Reactive Streams:** Listen to real-time updates on any individual config via `entry.changes`.
 - **Live File Watching:** Automatically reload changes when the config file is edited externally (e.g. by users in text editors or external tools) without restarting the app.
@@ -71,7 +71,7 @@ final class UiConfig(super.builder) extends ConfigGroup {
 }
 ```
 
-> **Tip:** `builder.group('ui', UiConfig.new)` namespaces all child entries under `"ui"`, nesting them into structured JSON on disk `({"ui": {"themeMode": ...}})` and can be accessed with `appConfig.ui.themeMode`.
+> **Tip:** `builder.group('ui', UiConfig.new)` namespaces all child entries under `"ui"`, nesting them into structured JSON on disk (`{"ui": {"themeMode": ...}}`) and can be accessed with `appConfig.ui.themeMode`.
 
 
 
@@ -128,13 +128,13 @@ void main() async {
 
   final appConfig = await TypedConfig.initialize(
     configFile: configFile,
-    watchConfigFile: false,
     create: AppConfig.new,
+    watchConfigFile: false,
     saveDefaultValues: false,
     schemaVersion: 1,
   );
 
-  runApp(MyApp());
+  runApp(MyApp(appConfig: appConfig));
 }
 ```
 
@@ -154,10 +154,13 @@ print(appConfig.ui.themeMode.isDefault); // false
 appConfig.ui.themeMode.reset();
 print(appConfig.ui.themeMode.isDefault); // true
 
-// Reset all configs to defaults (preserves schemaVersion)
-await appConfig.resetAll();
+// Reset all configs within UI group to defaults.
+appConfig.ui.resetAll();
 
-// Listen to changes for a specific appConfig
+// Reset all configs to defaults
+appConfig.resetAll();
+
+// Listen to changes for a specific entry
 appConfig.ui.themeMode.changes.listen((newTheme) {
   print('Theme changed: $newTheme');
 });
@@ -213,7 +216,7 @@ final appConfig = await TypedConfig.initialize(
 
 ## Integrations
 
-Because typed_config is pure Dart, you can easily bridge it to Flutter or your favorite state management solution.
+Because `typed_config` is pure Dart, you can easily bridge it to Flutter or your favorite state management solution.
 
 ### Vanilla Flutter
 
@@ -307,7 +310,7 @@ class ThemeSelector extends StatelessWidget {
 <details>
 <summary><b>View provider setup</b></summary>
 
-Exposes AppConfig to the widget tree and pairs with `StreamBuilder` for reactive widget rebuilds
+Exposes `AppConfig` to the widget tree and pairs with `StreamBuilder` for reactive widget rebuilds
 
 #### 1. Setup in `main.dart`
 

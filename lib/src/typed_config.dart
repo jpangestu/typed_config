@@ -32,11 +32,11 @@ abstract base class ConfigGroup {
   /// Creates a configuration group bound to [builder].
   ConfigGroup(this.builder);
 
-  /// Resets all configuration within this group (and its nested sub-groups)
-  /// back to their default values.
+  /// Resets all configuration within this group (and its nested sub-groups) back to their default
+  /// values.
   ///
-  /// When `saveDefaultValues` is `false` (the default), this group's keys are
-  /// removed from disk. When `true`, default values are written to disk.
+  /// When `saveDefaultValues` is `false` (the default), this group's keys are removed from disk.
+  /// When `true`, default values are written to disk.
   void resetAll() {
     builder._engine.resetGroup(builder._prefixPath);
   }
@@ -87,12 +87,26 @@ abstract base class TypedConfig {
   /// );
   /// ```
   ///
+  /// If [configFile] contains malformed JSON or a non-object JSON value, it is quarantined beside
+  /// the original file with a `.corrupt` suffix (keeping only the latest quarantine copy), reported
+  /// to [onError], and replaced with defaults.
+  ///
+  /// When [saveDefaultValues] is `false` (defaulting to [defaultSaveDefaultValues]), only
+  /// explicitly modified values and [schemaVersionKey] are written to disk. When `true`, all
+  /// defined entry defaults are populated and persisted on startup.
+  ///
   /// Changes to configs are debounced by [debounceDuration] (defaulting to
   /// [defaultDebounceDuration]) before being atomically saved to disk.
   ///
-  /// Set [watchConfigFile] to `true` to watch [configFile] for external disk modifications.
-  /// When edited, updates are reloaded into memory, and reactive [ConfigEntry.changes] streams
-  /// fire automatically.
+  /// Set [watchConfigFile] to `true` to watch [configFile] for external disk modifications. When
+  /// edited, updates are reloaded into memory, and reactive [ConfigEntry.changes] streams fire
+  /// automatically.
+  ///
+  /// Provide [onLog] for informational diagnostics and [onError] to observe I/O, parsing,
+  /// deserialization, or migration failures.
+  ///
+  /// Throws an [ArgumentError] if [schemaVersion] is less than `1` or if [migrations] contains any
+  /// target version less than `2` or greater than [schemaVersion].
   static Future<T> initialize<T extends TypedConfig>({
     required File configFile,
     required T Function(ConfigBuilder builder) create,
@@ -210,6 +224,13 @@ abstract base class TypedConfig {
   ///   },
   /// );
   /// ```
+  ///
+  /// If [initialData] is provided, it is deep-copied so subsequent external mutations do not affect
+  /// the in-memory store. [saveDefaultValues], [onLog], and [onError] behave identically to
+  /// [initialize], without touching disk.
+  ///
+  /// Throws an [ArgumentError] if [schemaVersion] is less than `1` or if [migrations] contains any
+  /// target version less than `2` or greater than [schemaVersion].
   static T inMemory<T extends TypedConfig>({
     required T Function(ConfigBuilder builder) create,
     Map<String, dynamic>? initialData,
@@ -389,7 +410,7 @@ abstract base class TypedConfig {
 
   /// Resets all configuration back to their default values.
   ///
-  /// When `saveDefaultValues` is `false` (the default), all configuration are removed from disk.
+  /// When `saveDefaultValues` is `false` (the default), all configurations are removed from disk.
   /// When `true`, all default values are written to disk.
   void resetAll() {
     builder._engine.resetAll();
@@ -397,6 +418,8 @@ abstract base class TypedConfig {
   }
 
   /// Releases active timers, watchers, and streams, saving any pending changes synchronously.
+  ///
+  /// Subsequent writes or resets on entries or groups of this instance throw a [StateError].
   void dispose() {
     builder._engine.dispose();
   }

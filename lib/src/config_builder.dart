@@ -4,8 +4,8 @@ enum _KeyKind { entry, group }
 
 /// A config construction context passed to [TypedConfig] constructors.
 ///
-/// Used during application setup to declare strongly-typed [ConfigEntry] instances
-/// and organized domain-driven [group]s with automatic key path prefixing.
+/// Used during application setup to declare strongly-typed [ConfigEntry] instances and organized
+/// domain-driven [group]s with automatic key path prefixing.
 final class ConfigBuilder {
   final ConfigEngine _engine;
 
@@ -77,11 +77,20 @@ final class ConfigBuilder {
   /// Defines a strongly-typed configuration entry.
   ///
   /// [key] is the name of the config at the current hierarchy level.
-  /// [defaultValue] is used when the config is invalid or missing from storage.
+  /// [defaultValue] is used as fallback when the config is invalid or missing from storage.
   ///
-  /// Provide both [fromJson] and [toJson] for custom objects or types that need
-  /// conversion to and from JSON. Standard types (`String`, `int`, `double`, `bool`)
-  /// will be handled automatically. For non-nullable collections, use [defineList] or [defineMap].
+  /// Standard scalar types (`String`, `int`, `double`, `bool`, and their nullable variants) are
+  /// handled automatically. For nullable entries (`T?`), an explicit stored `null` is preserved as
+  /// `null` rather than falling back to [defaultValue].
+  ///
+  /// Provide both [fromJson] and [toJson] together for custom objects or types that need conversion
+  /// to and from JSON. Custom classes should override `==` and `hashCode` so
+  /// [ConfigEntry.isDefault] and [ConfigEntry.changes] deduplication work accurately.
+  ///
+  /// For non-nullable collections or enums, use [defineList], [defineMap], or [defineEnum].
+  ///
+  /// Throws an [ArgumentError] if [key] is empty, reserved (`schemaVersion` at root), duplicated at
+  /// this level, or if [T] is unsupported without converters.
   ConfigEntry<T> define<T>(
     String key,
     T defaultValue, {
@@ -138,8 +147,9 @@ final class ConfigBuilder {
 
   /// Defines an enum configuration entry with automatic string serialization.
   ///
-  /// Matches stored JSON string values against [values] and falls back to
-  /// [defaultValue] if the stored value is invalid or absent.
+  /// Supports both non-nullable and nullable enum types (`E extends Enum?`). Matches stored JSON
+  /// string values against [values] and falls back to [defaultValue] if the stored value is invalid
+  /// or absent.
   ///
   /// Pass the enum's static `.values` list to [values] (required for name lookup):
   /// ```dart
@@ -173,6 +183,11 @@ final class ConfigBuilder {
 
   /// Defines a list configuration entry, automatically casting elements from JSON.
   ///
+  /// Returned lists are unmodifiable to prevent accidental in-place mutation of cached state;
+  /// update the setting by assigning a new list (e.g. `entry.value = [...entry.value, newItem]`).
+  /// Invalid or unparseable elements in stored JSON are skipped on read (reporting custom
+  /// [itemFromJson] errors via `onError`) rather than discarding the entire list.
+  ///
   /// For lists of `String`, `int`, `double`, or `bool`, no converters are needed:
   /// ```dart
   /// final tags = builder.defineList('tags', ['home', 'work']);
@@ -189,8 +204,8 @@ final class ConfigBuilder {
   /// );
   /// ```
   ///
-  /// For lists of custom objects, provide [itemFromJson] and [itemToJson]
-  /// to convert each individual element:
+  /// For lists of custom objects, provide [itemFromJson] and [itemToJson] to convert each
+  /// individual element:
   /// ```dart
   /// final users = builder.defineList<User>(
   ///   'users',
@@ -333,6 +348,11 @@ final class ConfigBuilder {
   }
 
   /// Defines a map configuration entry with `String`, `int`, `double`, or [Enum] keys.
+  ///
+  /// Returned maps are unmodifiable to prevent accidental in-place mutation of cached state; update
+  /// the setting by assigning a new map (e.g. `entry.value = {...entry.value, key: newValue}`).
+  /// Invalid or unparseable keys and values in stored JSON are skipped on read (reporting custom
+  /// [valueFromJson] errors via `onError`) rather than discarding the entire map.
   ///
   /// For enum keys, pass the enum's static `.values` list to [enumKeys]:
   /// ```dart
@@ -555,13 +575,13 @@ final class ConfigBuilder {
 
   /// Instantiates a nested [ConfigGroup] under the namespace [name].
   ///
-  /// Entries declared within the returned group automatically have [name]
-  /// prepended to their key path.
+  /// Entries declared within the returned group automatically have [name] prepended to their key
+  /// path.
   /// ```dart
   /// final class AppConfig(super.builder) extends TypedConfig {
-  ///  final language = builder.define('language', 'en');
+  ///   final language = builder.define('language', 'en');
   ///
-  ///  final ui = builder.group('ui', UiConfig.new);
+  ///   final ui = builder.group('ui', UiConfig.new);
   /// }
   /// ```
   G group<G extends ConfigGroup>(String name, G Function(ConfigBuilder builder) create) {
@@ -605,9 +625,10 @@ final class ConfigEntry<T> {
 
   /// The current value of this configuration setting.
   ///
-  /// Returns the in-memory cached value, or [defaultValue] if unset.
-  /// Updating this property writes to memory immediately and schedules a
-  /// debounced disk save.
+  /// Returns the in-memory cached value, or [defaultValue] if unset. For nullable entries
+  /// (`ConfigEntry<T?>`), an explicit stored `null` returns `null` rather than [defaultValue].
+  ///
+  /// Updating this property writes to memory immediately and schedules a debounced disk save.
   T get value {
     final keyValue = _engine.read(_keyPath);
     if (keyValue == null) {
@@ -650,8 +671,8 @@ final class ConfigEntry<T> {
 
   /// Reverts this entry back to [defaultValue].
   ///
-  /// When `saveDefaultValues` is `false` (the default), removes this key from disk.
-  /// When `true`, writes [defaultValue] to disk.
+  /// When `saveDefaultValues` is `false` (the default), removes this key from disk. When `true`,
+  /// writes [defaultValue] to disk.
   void reset() {
     if (_engine.saveDefaultValues) {
       value = defaultValue;
@@ -668,12 +689,12 @@ final class ConfigEntry<T> {
 
   /// A broadcast stream that emits whenever this entry's value changes.
   ///
-  /// Emits the new [value] each time this setting is modified, [reset], or affected
-  /// by a parent group modification. Duplicate or unchanged values are ignored using
-  /// deep collection equality against each listener's last observed value.
+  /// Emits the new [value] each time this setting is modified, [reset], or affected by a parent
+  /// group modification. Duplicate or unchanged values are ignored using deep collection equality
+  /// against each listener's last observed value.
   ///
-  /// Note: Only emits subsequent changes; does not emit the current value
-  /// upon initial subscription.
+  /// Note: Only emits subsequent changes; does not emit the current value upon initial
+  /// subscription.
   late final Stream<T> changes = Stream<T>.multi((controller) {
     var lastValue = value;
     final sub = _engine.watchKey(_keyPath).listen(
@@ -694,9 +715,9 @@ final class ConfigEntry<T> {
   String toString() => 'ConfigEntry<$T>($_keyPath: $value)';
 }
 
-/// Recursively wraps nested [Map] and [List] values in unmodifiable views
-/// when the unmodifiable copy remains assignable to [T], preventing in-place
-/// mutation of cached storage or default values.
+/// Recursively wraps nested [Map] and [List] values in unmodifiable views when the unmodifiable
+/// copy remains assignable to [T], preventing in-place mutation of cached storage or default
+/// values.
 T _deepUnmodifiable<T>(T value) {
   final dynamic unmodifiable;
   if (value is Map<String, dynamic>) {
@@ -724,10 +745,11 @@ T _deepUnmodifiable<T>(T value) {
 bool _isStrictNestedList<X>() =>
     X != Null && <X>[] is List<List<dynamic>?> && const <dynamic>[] is! X;
 
-/// Returns `true` if [X] is a [Map] type stricter than `Map<String, dynamic>` (e.g. `Map<String, int>`).
+/// Returns `true` if [X] is a [Map] type stricter than `Map<String, dynamic>` (e.g. `Map<String,
+/// int>`).
 ///
-/// JSON decoding and deep-copying always produce `Map<String, dynamic>`, so stricter nested map types
-/// cannot be satisfied without explicit item/value converters.
+/// JSON decoding and deep-copying always produce `Map<String, dynamic>`, so stricter nested map
+/// types cannot be satisfied without explicit item/value converters.
 bool _isStrictNestedMap<X>() =>
     X != Null && <X>[] is List<Map<dynamic, dynamic>?> && const <String, dynamic>{} is! X;
 
@@ -740,9 +762,9 @@ bool _isUntypedJsonCollection<X>() =>
 
 /// Helper to extract a runtime [Type] object for generic types.
 ///
-/// In Dart syntax, nullable type literals like `double?` cannot be written
-/// directly as bare expressions (e.g. `X == double?` is a syntax error).
-/// Passing the type as a generic type argument avoids this syntax limitation.
+/// In Dart syntax, nullable type literals like `double?` cannot be written directly as bare
+/// expressions (e.g. `X == double?` is a syntax error). Passing the type as a generic type argument
+/// avoids this syntax limitation.
 Type _typeOf<X>() => X;
 
 final _nullableStringType = _typeOf<String?>();
@@ -771,9 +793,8 @@ bool _isSupportedScalarType<X>() =>
 
 /// Returns `true` if [X] is either `double` or `double?`.
 ///
-/// In standard JSON, numbers without decimal points (e.g. `1` or `42`) are
-/// parsed by `jsonDecode` as [int]. Because Dart's [int] is not a subtype of
-/// [double] or `double?`, incoming integers must be explicitly coerced using
-/// `.toDouble()`. This helper allows checking both nullable and non-nullable
-/// double types so coercion works reliably in `define`, `defineList`, and `defineMap`.
+/// In standard JSON, numbers without decimal points (e.g. `1` or `42`) are parsed by `jsonDecode`
+/// as [int]. Because Dart's [int] is not a subtype of [double] or `double?`, incoming integers must
+/// be explicitly coerced using `.toDouble()`. This helper allows checking both nullable and
+/// non-nullable double types so coercion works reliably in `define`, `defineList`, and `defineMap`.
 bool _isDouble<X>() => X == double || X == _nullableDoubleType;
