@@ -154,7 +154,7 @@ print(appConfig.ui.themeMode.isDefault); // false
 appConfig.ui.themeMode.reset();
 print(appConfig.ui.themeMode.isDefault); // true
 
-// Reset all configs within UI group to defaults.
+// Reset all configs within UI group to defaults
 appConfig.ui.resetAll();
 
 // Reset all configs to defaults
@@ -188,8 +188,8 @@ void main() {
 >
 > - **Adding a new setting?** You do **not** need a migration or version bump. Absent keys automatically return their `defaultValue`.
 > - **Changing a default value in code?**
->   - **With (`saveDefaultValues: false`):** No migration needed! Users who never modified the setting automatically inherit the new default from code.
->   - **With (`saveDefaultValues: true`):** If you want existing users to adopt the new default, increment `schemaVersion` and update the old value in a migration (since the old default was written to their disk file).
+>   - **With `saveDefaultValues: false`:** No migration needed! Users who never modified the setting automatically inherit the new default from code.
+>   - **With `saveDefaultValues: true`:** If you want existing users to adopt the new default, increment `schemaVersion` and update the old value in a migration (since the old default was written to their disk file).
 > - **Renaming, restructuring, or converting types?** Increment `schemaVersion` and supply sequential `ConfigMigrator` handlers (v1 → v2 → v3):
 
 ```dart
@@ -316,6 +316,7 @@ Exposes `AppConfig` to the widget tree and pairs with `StreamBuilder` for reacti
 
 ```dart
 import 'dart:io';
+import 'package:flutter/widgets.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:provider/provider.dart';
 import 'package:typed_config/typed_config.dart';

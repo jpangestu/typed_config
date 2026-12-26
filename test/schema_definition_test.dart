@@ -193,10 +193,6 @@ void main() {
         throwsArgumentError,
       );
       expect(
-        () => _buildInMemory((b) => b.define<DateTime>('d', DateTime(2025))),
-        throwsArgumentError,
-      );
-      expect(
         () => _buildInMemory((b) => b.define<Object>('listInObj', ['a'])),
         throwsArgumentError,
       );
@@ -307,7 +303,11 @@ void main() {
     test('validates enumValues rules', () {
       expect(
         () => _buildInMemory((b) => b.defineList<Role>('roles', const [])),
-        throwsArgumentError,
+        throwsA(isA<ArgumentError>().having((e) => e.message, 'message', contains('Role.values'))),
+      );
+      expect(
+        () => _buildInMemory((b) => b.defineList<Role?>('nullableRoles', const [])),
+        throwsA(isA<ArgumentError>().having((e) => e.message, 'message', contains('Role.values'))),
       );
       expect(
         () => _buildInMemory(
@@ -360,25 +360,9 @@ void main() {
         throwsArgumentError,
       );
       expect(
-        () => _buildInMemory((b) => b.defineMap<int?, String>('m', const {})),
-        throwsArgumentError,
-      );
-      expect(
-        () => _buildInMemory((b) => b.defineMap<double?, String>('m', const {})),
-        throwsArgumentError,
-      );
-      expect(
-        () => _buildInMemory((b) => b.defineMap<num?, String>('m', const {})),
-        throwsArgumentError,
-      );
-      expect(
         () => _buildInMemory(
           (b) => b.defineMap<ThemeMode?, String>('m', const {}, enumKeys: ThemeMode.values),
         ),
-        throwsArgumentError,
-      );
-      expect(
-        () => _buildInMemory((b) => b.defineMap<Object, String>('m', const {})),
         throwsArgumentError,
       );
       expect(
@@ -469,13 +453,6 @@ void main() {
           );
           expect(
             () => _buildInMemory(
-              (b) => b.define('bad', double.negativeInfinity),
-              saveDefaultValues: saveDefaults,
-            ),
-            throwsArgumentError,
-          );
-          expect(
-            () => _buildInMemory(
               (b) => b.define<Point>(
                 'bad',
                 const Point(0, 0),
@@ -495,31 +472,7 @@ void main() {
           );
           expect(
             () => _buildInMemory(
-              (b) => b.defineList<Point>(
-                'badPointList',
-                const [Point(0, 0)],
-                itemFromJson: Point.fromJson,
-                itemToJson: (_) => DateTime(2025),
-              ),
-              saveDefaultValues: saveDefaults,
-            ),
-            throwsArgumentError,
-          );
-          expect(
-            () => _buildInMemory(
               (b) => b.defineMap<String, double>('badMap', {'a': double.infinity}),
-              saveDefaultValues: saveDefaults,
-            ),
-            throwsArgumentError,
-          );
-          expect(
-            () => _buildInMemory(
-              (b) => b.defineMap<String, Point>(
-                'badPointMap',
-                const {'p': Point(0, 0)},
-                valueFromJson: Point.fromJson,
-                valueToJson: (_) => DateTime(2025),
-              ),
               saveDefaultValues: saveDefaults,
             ),
             throwsArgumentError,

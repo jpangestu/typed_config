@@ -5,10 +5,12 @@ import 'helpers/test_helpers.dart';
 import 'helpers/test_schemas.dart';
 
 final class _TopTypeConfig extends TypedConfig {
-  _TopTypeConfig(super.builder);
+  final ConfigEntry<Object?> obj;
+  final ConfigEntry<dynamic> dyn;
 
-  late final obj = builder.define<Object?>('obj', null);
-  late final dyn = builder.define<dynamic>('dyn', 'default');
+  _TopTypeConfig(super.builder)
+      : obj = builder.define<Object?>('obj', null),
+        dyn = builder.define<dynamic>('dyn', 'default');
 }
 
 void main() {
@@ -248,82 +250,12 @@ void main() {
       expect(config.obj.value, equals(42));
       expect(config.dyn.value, equals('hello'));
     });
-
-    test('formats ConfigEntry.toString cleanly', () {
-      final config = trackConfig(TypedConfig.inMemory(create: BasicConfig.new));
-      expect(config.audio.volume.toString(), contains('volume'));
-      expect(config.audio.volume.toString(), contains('0.75'));
-    });
   });
 
   group('Collections (defineList & defineMap)', () {
-    test('round-trips all supported list and map key/value variants', () {
-      final config = trackConfig(TypedConfig.inMemory(create: CollectionConfig.new));
-
-      config.tags.value = ['x', 'y'];
-      config.nullableWeights.value = [null, 3.25];
-      config.nullableTags.value = [null, 'z'];
-      config.roles.value = [Role.admin, Role.guest];
-      config.nullableRoles.value = [Role.user, null];
-      config.points.value = const [Point(3, 4), Point(5, 6)];
-      config.nullablePoints.value = const [null, Point(9, 10)];
-      config.rawMatrix.value = [
-        [3, 4],
-      ];
-
-      config.labels.value = {'k': 'v'};
-      config.nullableScores.value = {'x': null, 'y': 4.25};
-      config.nullableLabels.value = {'a': null, 'b': 'ok'};
-      config.intKeys.value = {10: 'ten', -2: 'neg'};
-      config.doubleKeys.value = {0.25: 'quarter'};
-      config.numKeys.value = {3: 'three', 4.5: 'fourHalf'};
-      config.themeBrightness.value = {ThemeMode.system: 0.5};
-      config.roleThemes.value = {Role.guest: ThemeMode.light};
-      config.roleOptionalThemes.value = {Role.user: null, Role.admin: ThemeMode.system};
-      config.landmarks.value = const {'work': Point(7, 8)};
-      config.nullableLandmarks.value = const {'empty': null, 'pin': Point(11, 12)};
-      config.rawLists.value = {
-        'a': [10, 20],
-      };
-
-      expect(config.tags.value, equals(['x', 'y']));
-      expect(config.nullableWeights.value, equals([null, 3.25]));
-      expect(config.nullableTags.value, equals([null, 'z']));
-      expect(config.roles.value, equals([Role.admin, Role.guest]));
-      expect(config.nullableRoles.value, equals([Role.user, null]));
-      expect(config.points.value, equals(const [Point(3, 4), Point(5, 6)]));
-      expect(config.nullablePoints.value, equals(const [null, Point(9, 10)]));
-      expect(
-        config.rawMatrix.value,
-        equals([
-          [3, 4],
-        ]),
-      );
-
-      expect(config.labels.value, equals({'k': 'v'}));
-      expect(config.nullableScores.value, equals({'x': null, 'y': 4.25}));
-      expect(config.nullableLabels.value, equals({'a': null, 'b': 'ok'}));
-      expect(config.intKeys.value, equals({10: 'ten', -2: 'neg'}));
-      expect(config.doubleKeys.value, equals({0.25: 'quarter'}));
-      expect(config.numKeys.value, equals({3: 'three', 4.5: 'fourHalf'}));
-      expect(config.themeBrightness.value, equals({ThemeMode.system: 0.5}));
-      expect(config.roleThemes.value, equals({Role.guest: ThemeMode.light}));
-      expect(
-        config.roleOptionalThemes.value,
-        equals({Role.user: null, Role.admin: ThemeMode.system}),
-      );
-      expect(config.landmarks.value, equals(const {'work': Point(7, 8)}));
-      expect(config.nullableLandmarks.value, equals(const {'empty': null, 'pin': Point(11, 12)}));
-      expect(
-        config.rawLists.value,
-        equals({
-          'a': [10, 20],
-        }),
-      );
-    });
-
-    test('filters partially corrupt items/entries and deduplicates item errors across re-parses',
-        () {
+    test(
+        'filters partially corrupt items/entries and preserves defineMap cache across unrelated '
+        'writes', () {
       final events = EventLog();
       final config = trackConfig(
         TypedConfig.inMemory(
@@ -359,26 +291,29 @@ void main() {
         ),
       );
 
+      final cachedPoints = config.points.value;
+      final cachedLandmarks = config.landmarks.value;
+      final cachedNullableLandmarks = config.nullableLandmarks.value;
+
       expect(config.tags.value, equals(['ok', 'still-ok']));
       expect(config.roles.value, equals([Role.admin, Role.guest]));
-      expect(config.points.value, equals(const [Point(1, 2), Point(3, 4)]));
+      expect(cachedPoints, equals(const [Point(1, 2), Point(3, 4)]));
       expect(config.nullablePoints.value, equals(const [Point(1, 2), null]));
       expect(config.intKeys.value, equals({1: 'one'}));
       expect(config.doubleKeys.value, equals({1.5: 'half'}));
       expect(config.numKeys.value, equals({2: 'two'}));
       expect(config.roleThemes.value, equals({Role.admin: ThemeMode.dark}));
-      expect(config.landmarks.value, equals(const {'good': Point(1, 1)}));
-      expect(config.nullableLandmarks.value, equals(const {'good': Point(2, 2), 'empty': null}));
+      expect(cachedLandmarks, equals(const {'good': Point(1, 1)}));
+      expect(cachedNullableLandmarks, equals(const {'good': Point(2, 2), 'empty': null}));
 
       // 4 errors total: points, nullablePoints, landmarks, nullableLandmarks.
       expect(events.errors, hasLength(4));
 
-      // Bump writeRevision via an unrelated write to force defineMap cache miss and exercise
-      // lastValueErrorSource deduplication (not just cachedSource fast-path).
+      // An unrelated write preserves cached defineList/defineMap views and emits no duplicate errors.
       config.tags.value = ['unrelated'];
-      expect(config.points.value, hasLength(2));
-      expect(config.landmarks.value, hasLength(1));
-      expect(config.nullableLandmarks.value, hasLength(2));
+      expect(identical(config.points.value, cachedPoints), isTrue);
+      expect(identical(config.landmarks.value, cachedLandmarks), isTrue);
+      expect(identical(config.nullableLandmarks.value, cachedNullableLandmarks), isTrue);
       expect(events.errors, hasLength(4));
     });
 

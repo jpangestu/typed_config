@@ -8,7 +8,7 @@ typedef MigrationHandler = void Function(ConfigMigrator migrator);
 /// Provides helper methods to safely traverse, read, write, rename, and transform values across
 /// hierarchical key paths without manual null-checking.
 final class ConfigMigrator {
-  final ConfigEngine _configEngine;
+  final ConfigEngine _engine;
 
   /// The schema version this migration step is upgrading from.
   final int fromVersion;
@@ -16,34 +16,28 @@ final class ConfigMigrator {
   /// The target schema version this migration step is upgrading to.
   final int toVersion;
 
-  /// Creates a [ConfigMigrator] backed by [configEngine].
   ConfigMigrator._({
-    required ConfigEngine configEngine,
+    required ConfigEngine engine,
     required this.fromVersion,
     required this.toVersion,
-  }) : _configEngine = configEngine;
+  }) : _engine = engine;
 
   /// The underlying raw in-memory JSON configuration map.
   ///
   /// Can be used directly for arbitrary map transformations not covered by helper methods.
-  /// Accessing this getter marks the configuration dirty so direct mutations are persisted on
-  /// flush.
-  Map<String, dynamic> get raw {
-    _configEngine.markDirty();
-    return _configEngine.raw;
-  }
+  Map<String, dynamic> get raw => _engine.raw;
 
   /// Reads the value at [keyPath], or returns `null` if absent.
-  dynamic read(List<String> keyPath) => _configEngine.read(keyPath);
+  dynamic read(List<String> keyPath) => _engine.read(keyPath);
 
   /// Writes [value] at [keyPath], automatically creating intermediate maps as needed.
-  void write(List<String> keyPath, dynamic value) => _configEngine.write(keyPath, value);
+  void write(List<String> keyPath, dynamic value) => _engine.write(keyPath, value);
 
   /// Removes the setting at [keyPath] if it exists.
-  void remove(List<String> keyPath) => _configEngine.remove(keyPath);
+  void remove(List<String> keyPath) => _engine.remove(keyPath);
 
   /// Whether an entry exists at [keyPath].
-  bool containsKey(List<String> keyPath) => _configEngine.containsKey(keyPath);
+  bool containsKey(List<String> keyPath) => _engine.containsKey(keyPath);
 
   /// Moves the value at [oldKeyPath] to [newKeyPath] and removes the old key.
   ///

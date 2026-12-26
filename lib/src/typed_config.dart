@@ -32,7 +32,7 @@ abstract base class ConfigGroup {
   /// Creates a configuration group bound to [builder].
   ConfigGroup(this.builder);
 
-  /// Resets all configuration within this group (and its nested sub-groups) back to their default
+  /// Resets all entries within this group (and its nested sub-groups) back to their default
   /// values.
   ///
   /// When `saveDefaultValues` is `false` (the default), this group's keys are removed from disk.
@@ -72,7 +72,7 @@ abstract base class TypedConfig {
 
   /// Loads configuration from [configFile], falling back to defaults if missing.
   ///
-  /// Pass your [TypedConfig] definition class to [create] and add migration changes if needed:
+  /// Pass your [TypedConfig] definition class to [create] and add migration handlers if needed:
   /// ```dart
   /// final config = await TypedConfig.initialize(
   ///   configFile: File('config.json'),
@@ -81,9 +81,9 @@ abstract base class TypedConfig {
   ///   migrations: {
   ///     2: (migrator) {
   ///       migrator.rename(['oldKey'], ['newGroup', 'newKey']);
-  ///       ...
-  ///     }
-  ///   }
+  ///       // ...
+  ///     },
+  ///   },
   /// );
   /// ```
   ///
@@ -120,23 +120,22 @@ abstract base class TypedConfig {
   }) async {
     _validateSchemaAndMigrations(schemaVersion, migrations);
 
+    final absoluteFile = configFile.absolute;
     var inMemoryCache = <String, dynamic>{};
-    var isFileExist = true;
     List<int>? rawBytes;
     String? initialDiskContent;
 
-    // Retry briefly to handle transient file lock contention (especially on Windows)
+    // Retry briefly to handle transient file lock contention (especially on Windows).
     for (int attempt = 0; attempt < 3; attempt++) {
       try {
-        rawBytes = await configFile.absolute.readAsBytes();
+        rawBytes = await absoluteFile.readAsBytes();
         break;
       } on PathNotFoundException {
-        isFileExist = false;
         onLog?.call('[typed_config] Config file not found. Starting with defaults.');
         break;
       } on FileSystemException catch (e, s) {
         if (attempt == 2) {
-          onLog?.call('[typed_config] Failed to read ${configFile.absolute.path}: $e');
+          onLog?.call('[typed_config] Failed to read ${absoluteFile.path}: $e');
           onError?.call(e, s);
           rethrow;
         }
@@ -147,18 +146,17 @@ abstract base class TypedConfig {
     if (rawBytes != null) {
       try {
         final rawJson = utf8.decode(rawBytes);
-
         final decodedJson = jsonDecode(rawJson);
 
         if (decodedJson is Map<String, dynamic>) {
           inMemoryCache = decodedJson;
           initialDiskContent = rawJson;
-          onLog?.call('[typed_config] Loaded configuration from ${configFile.absolute.path}');
+          onLog?.call('[typed_config] Loaded configuration from ${absoluteFile.path}');
         } else {
           onLog?.call(
             '[typed_config] File content is not a JSON object. Starting with defaults.',
           );
-          await _quarantineFile(configFile.absolute, onLog: onLog, onError: onError);
+          await _quarantineFile(absoluteFile, onLog: onLog, onError: onError);
           onError?.call(
             const FormatException('Config file content is not a JSON object.'),
             StackTrace.current,
@@ -166,15 +164,15 @@ abstract base class TypedConfig {
         }
       } on FormatException catch (e, s) {
         onLog?.call(
-          '[typed_config] Corrupted config file ${configFile.absolute.path}. Starting with defaults.',
+          '[typed_config] Corrupted config file ${absoluteFile.path}. Starting with defaults.',
         );
-        await _quarantineFile(configFile.absolute, onLog: onLog, onError: onError);
+        await _quarantineFile(absoluteFile, onLog: onLog, onError: onError);
         onError?.call(e, s);
       }
     }
 
     final engine = ConfigEngine.onDisk(
-      storedConfigFile: configFile.absolute,
+      configFile: absoluteFile,
       inMemoryCache: inMemoryCache,
       initialDiskContent: initialDiskContent,
       schemaVersion: schemaVersion,
@@ -189,9 +187,6 @@ abstract base class TypedConfig {
         engine: engine,
         schemaVersion: schemaVersion,
         migrations: migrations,
-        isFirstSetup: !isFileExist || inMemoryCache.isEmpty,
-        onLog: onLog,
-        onError: onError,
       );
 
       final builder = ConfigBuilder._(engine: engine, prefixPath: const []);
@@ -262,9 +257,6 @@ abstract base class TypedConfig {
         engine: engine,
         schemaVersion: schemaVersion,
         migrations: migrations,
-        isFirstSetup: initialData == null || inMemoryCache.isEmpty,
-        onLog: onLog,
-        onError: onError,
       );
 
       final builder = ConfigBuilder._(engine: engine, prefixPath: const []);
@@ -320,7 +312,7 @@ abstract base class TypedConfig {
       try {
         await configFile.rename(corruptFile.path);
       } on FileSystemException {
-        // Fallback for file lock contention (especially on Windows)
+        // Fallback for file lock contention (especially on Windows).
         await configFile.copy(corruptFile.path);
         try {
           await configFile.delete();
@@ -333,9 +325,9 @@ abstract base class TypedConfig {
       return;
     }
 
-    // Delete any older .corrupt file for this specific config file so only 1 exists
+    // Delete any older .corrupt file for this specific config file so only 1 exists.
     try {
-      final dir = configFile.absolute.parent;
+      final dir = configFile.parent;
       if (await dir.exists()) {
         final targetPath = normalizeFilePath(configFile.path);
         final prefix = '$targetPath.';
@@ -359,13 +351,10 @@ abstract base class TypedConfig {
     required ConfigEngine engine,
     required int schemaVersion,
     required Map<int, MigrationHandler>? migrations,
-    bool isFirstSetup = false,
-    void Function(String message)? onLog,
-    void Function(Object error, StackTrace stackTrace)? onError,
   }) {
-    if (isFirstSetup) {
+    if (engine.raw.isEmpty) {
       engine.writeFirst(schemaVersionKey, schemaVersion);
-      return; // Exit. Migration is not needed
+      return; // Fresh setup needs no migration.
     }
 
     final rawVersion = engine.read([schemaVersionKey]);
@@ -376,11 +365,10 @@ abstract base class TypedConfig {
         final migrator = migrations?[i];
         if (migrator != null) {
           try {
-            migrator.call(ConfigMigrator._(configEngine: engine, fromVersion: i - 1, toVersion: i));
-            onLog?.call('[typed_config] Migrated config schema from v${i - 1} to v$i.');
+            migrator.call(ConfigMigrator._(engine: engine, fromVersion: i - 1, toVersion: i));
+            engine.log('Migrated config schema from v${i - 1} to v$i.');
           } catch (e, s) {
-            onLog?.call('[typed_config] Migration from v${i - 1} to v$i failed: $e');
-            onError?.call(e, s);
+            engine.reportError('Migration from v${i - 1} to v$i failed: $e', e, s);
             rethrow;
           }
         }
@@ -389,12 +377,13 @@ abstract base class TypedConfig {
       }
       engine.markDirty();
     } else if (currentSchemaVersion > schemaVersion) {
-      onLog?.call(
-        '[typed_config] Config schema version ($currentSchemaVersion) is newer than current version ($schemaVersion).',
+      engine.log(
+        'Config schema version ($currentSchemaVersion) is newer than current version '
+        '($schemaVersion).',
       );
     }
 
-    // Strictly guarantees schemaVersion is at index 0 of the JSON map
+    // Strictly guarantees schemaVersion is at index 0 of the JSON map.
     final targetVersion =
         currentSchemaVersion < schemaVersion ? schemaVersion : currentSchemaVersion;
     engine.writeFirst(schemaVersionKey, targetVersion);
@@ -408,13 +397,12 @@ abstract base class TypedConfig {
     await builder._engine.flush();
   }
 
-  /// Resets all configuration back to their default values.
+  /// Resets all entries back to their default values.
   ///
   /// When `saveDefaultValues` is `false` (the default), all configurations are removed from disk.
   /// When `true`, all default values are written to disk.
   void resetAll() {
-    builder._engine.resetAll();
-    builder._engine.writeFirst(schemaVersionKey, builder._engine.schemaVersion);
+    builder._engine.resetAll(schemaVersionKey);
   }
 
   /// Releases active timers, watchers, and streams, saving any pending changes synchronously.

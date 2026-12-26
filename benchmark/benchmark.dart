@@ -480,8 +480,8 @@ Future<void> _runSection1Reads() async {
     ];
     var fontSizeCounter = 20;
 
-    // Canary for `defineMap`'s writeRevision-based cache: an unrelated scalar write
-    // (`buffer_font_size`) invalidates and forces a full 45-language re-decode.
+    // Regression guard for `defineMap` caching: verifies an unrelated scalar write
+    // (`buffer_font_size`) does not invalidate the cached 45-language map.
     final unrelatedWriteResult = _benchSyncBatched(
       'read defineMap<Lang> (languages, 45, unrelated write)',
       batchSize: poolSize,

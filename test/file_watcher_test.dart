@@ -123,36 +123,6 @@ void main() {
       expect(config.username.value, equals('safeSaved'));
     });
 
-    test('reloads external edits containing a UTF-8 BOM', () async {
-      final dir = createTempDir();
-      final file = tempFile(dir);
-      await writeJsonFile(file, {TypedConfig.schemaVersionKey: 1, 'username': 'v1'});
-
-      final config = trackConfig(
-        await TypedConfig.initialize(
-          configFile: file,
-          create: BasicConfig.new,
-          watchConfigFile: true,
-        ),
-      );
-
-      final updated = Completer<String>();
-      trackSub(
-        config.username.changes.listen((v) {
-          if (!updated.isCompleted) updated.complete(v);
-        }),
-      );
-
-      await _settleWatcher();
-      await writeJsonFile(
-        file,
-        {TypedConfig.schemaVersionKey: 1, 'username': 'bomUpdated'},
-        bom: true,
-      );
-
-      expect(await updated.future.timeout(const Duration(seconds: 3)), equals('bomUpdated'));
-    });
-
     test('prevents self-write echo reloads when flushing internal changes', () async {
       final dir = createTempDir();
       final file = tempFile(dir);

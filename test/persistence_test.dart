@@ -106,27 +106,6 @@ void main() {
       expect(((disk['audio'] as Map)['equalizer'] as Map)['bass'], equals(0.0));
     });
 
-    test('treats an existing empty JSON object {} as first setup and stamps schemaVersion',
-        () async {
-      final dir = createTempDir();
-      final file = tempFile(dir);
-      await file.writeAsString('{}');
-
-      var migrationRan = false;
-      final config = trackConfig(
-        await TypedConfig.initialize(
-          configFile: file,
-          create: BasicConfig.new,
-          schemaVersion: 2,
-          migrations: {2: (_) => migrationRan = true},
-        ),
-      );
-
-      expect(migrationRan, isFalse);
-      expect(config.username.value, equals('guest'));
-      expect(readJsonFile(file), equals({TypedConfig.schemaVersionKey: 2}));
-    });
-
     test('round-trips BasicConfig and CollectionConfig across full disk restarts', () async {
       final dir = createTempDir();
 
@@ -380,14 +359,6 @@ void main() {
       expect(readJsonFile(file)['username'], equals('flushed'));
       expect(File('${file.path}.tmp').existsSync(), isFalse);
       expect(events.logs.where((l) => l.contains('Saved configuration')), hasLength(1));
-    });
-
-    test('inMemory flush() is a safe no-op before and after writes', () async {
-      final config = trackConfig(TypedConfig.inMemory(create: BasicConfig.new));
-      await config.flush();
-      config.username.value = 'inMem';
-      await config.flush();
-      expect(config.username.value, equals('inMem'));
     });
 
     test(

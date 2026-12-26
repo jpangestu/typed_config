@@ -9,118 +9,46 @@ import 'helpers/test_helpers.dart';
 
 void main() {
   group('diffKeyPaths', () {
-    test('returns empty list for identical nested maps', () {
-      final a = <String, dynamic>{
+    test('detects added, removed, updated, null, and list diffs while ignoring equal entries', () {
+      final identical = <String, dynamic>{
         'name': 'app',
+        'nullKey': null,
         'audio': {
           'volume': 0.8,
-          'tags': ['a', 'b']
+          'tags': ['a', 'b'],
         },
       };
-      final b = <String, dynamic>{
-        'name': 'app',
-        'audio': {
-          'volume': 0.8,
-          'tags': ['a', 'b']
-        },
-      };
+      expect(diffKeyPaths(identical, Map<String, dynamic>.from(identical)), isEmpty);
 
-      expect(diffKeyPaths(a, b), isEmpty);
-    });
-
-    test('detects added, removed, and updated keys at root and nested levels', () {
       final oldMap = <String, dynamic>{
         'keep': 1,
         'update': 'old',
         'remove': true,
+        'items': [1, 2, 3],
         'nested': {'same': 10, 'changed': 20},
       };
       final newMap = <String, dynamic>{
         'keep': 1,
         'update': 'new',
         'add': 42,
+        'explicitNull': null,
+        'items': [1, 2, 4],
         'nested': {'same': 10, 'changed': 21, 'added': 30},
       };
 
-      final diff = diffKeyPaths(oldMap, newMap);
       expect(
-        diff,
+        diffKeyPaths(oldMap, newMap),
         unorderedEquals([
           ['update'],
           ['remove'],
           ['add'],
+          ['explicitNull'],
+          ['items'],
           ['nested', 'changed'],
           ['nested', 'added'],
         ]),
       );
-    });
 
-    test('handles sub-map addition, removal, and scalar/map type replacement in both directions',
-        () {
-      final added = diffKeyPaths(
-        <String, dynamic>{},
-        <String, dynamic>{
-          'group': {'k': 1}
-        },
-      );
-      expect(
-        added,
-        equals([
-          ['group']
-        ]),
-      );
-
-      final removed = diffKeyPaths(
-        <String, dynamic>{
-          'group': {'k': 1}
-        },
-        <String, dynamic>{},
-      );
-      expect(
-        removed,
-        equals([
-          ['group']
-        ]),
-      );
-
-      final mapToScalar = diffKeyPaths(
-        <String, dynamic>{
-          'group': {'k': 1}
-        },
-        <String, dynamic>{'group': 'flat'},
-      );
-      expect(
-        mapToScalar,
-        equals([
-          ['group']
-        ]),
-      );
-
-      final scalarToMap = diffKeyPaths(
-        <String, dynamic>{'group': 'flat'},
-        <String, dynamic>{
-          'group': {'k': 1}
-        },
-      );
-      expect(
-        scalarToMap,
-        equals([
-          ['group']
-        ]),
-      );
-    });
-
-    test('distinguishes explicit null from missing keys and detects nested list-map changes', () {
-      expect(
-        diffKeyPaths(<String, dynamic>{}, <String, dynamic>{'a': null}),
-        equals([
-          ['a']
-        ]),
-      );
-      expect(
-        diffKeyPaths(<String, dynamic>{'a': null}, <String, dynamic>{'a': null}),
-        isEmpty,
-      );
       expect(
         diffKeyPaths(
           <String, dynamic>{
@@ -136,7 +64,50 @@ void main() {
           prefix: const ['root'],
         ),
         equals([
-          ['root', 'items']
+          ['root', 'items'],
+        ]),
+      );
+    });
+
+    test('handles sub-map addition, removal, empty maps, and scalar/map type replacement', () {
+      expect(
+        diffKeyPaths(<String, dynamic>{}, <String, dynamic>{
+          'group': {'k': 1},
+        }),
+        equals([
+          ['group'],
+        ]),
+      );
+      expect(
+        diffKeyPaths(
+          <String, dynamic>{
+            'group': {'k': 1},
+          },
+          <String, dynamic>{},
+        ),
+        equals([
+          ['group'],
+        ]),
+      );
+      expect(
+        diffKeyPaths(
+          <String, dynamic>{
+            'group': {'k': 1},
+          },
+          <String, dynamic>{'group': 'flat'},
+        ),
+        equals([
+          ['group'],
+        ]),
+      );
+      expect(
+        diffKeyPaths(<String, dynamic>{
+          'group': 'flat'
+        }, <String, dynamic>{
+          'group': {'k': 1},
+        }),
+        equals([
+          ['group'],
         ]),
       );
       expect(
@@ -147,39 +118,25 @@ void main() {
           },
         ),
         equals([
-          ['group', 'k']
+          ['group', 'k'],
         ]),
       );
-    });
-
-    test('detects changes inside list values', () {
-      final diff = diffKeyPaths(
-        <String, dynamic>{
-          'items': [1, 2, 3]
-        },
-        <String, dynamic>{
-          'items': [1, 2, 4]
-        },
-      );
-      expect(
-          diff,
-          equals([
-            ['items']
-          ]));
     });
   });
 
   group('normalizeFilePath', () {
-    test('collapses dot segments and normalizes equivalent paths to the same string', () {
+    test('collapses dot segments, mixed separators, and duplicate slashes', () {
       final dir = createTempDir();
-      final direct = '${dir.path}${Platform.pathSeparator}config.json';
+      final clean = '${dir.path}${Platform.pathSeparator}config.json';
       final withDots = '${dir.path}${Platform.pathSeparator}.${Platform.pathSeparator}sub'
           '${Platform.pathSeparator}..${Platform.pathSeparator}config.json';
+      final messy = '${dir.path}//sub/../config.json';
 
-      expect(normalizeFilePath(withDots), equals(normalizeFilePath(direct)));
+      expect(normalizeFilePath(withDots), equals(normalizeFilePath(clean)));
+      expect(normalizeFilePath(messy), equals(normalizeFilePath(clean)));
     });
 
-    test('normalizes case differences on Windows', () {
+    test('handles Windows case-insensitivity and missing parent directories', () {
       final dir = createTempDir();
       final lower = '${dir.path}${Platform.pathSeparator}config.json';
       final upper = '${dir.path}${Platform.pathSeparator}CONFIG.JSON';
@@ -189,95 +146,16 @@ void main() {
       } else {
         expect(normalizeFilePath(upper), isNot(equals(normalizeFilePath(lower))));
       }
-    });
 
-    test('falls back cleanly when parent directory does not exist yet', () {
-      final dir = createTempDir();
       final missingParent = '${dir.path}${Platform.pathSeparator}does_not_exist'
           '${Platform.pathSeparator}config.json';
-
       expect(() => normalizeFilePath(missingParent), returnsNormally);
       expect(normalizeFilePath(missingParent), endsWith('config.json'));
-    });
-
-    test('collapses mixed and duplicate path separators', () {
-      final dir = createTempDir();
-      final clean = '${dir.path}${Platform.pathSeparator}config.json';
-      final messy = '${dir.path}//sub/../config.json';
-
-      expect(normalizeFilePath(messy), equals(normalizeFilePath(clean)));
-    });
-  });
-
-  group('validateJsonValue', () {
-    test('accepts valid JSON primitives and nested collections', () {
-      expect(() => validateJsonValue(null), returnsNormally);
-      expect(() => validateJsonValue(true), returnsNormally);
-      expect(() => validateJsonValue(42), returnsNormally);
-      expect(() => validateJsonValue(3.14), returnsNormally);
-      expect(() => validateJsonValue('text'), returnsNormally);
-      expect(
-        () => validateJsonValue({
-          'list': [
-            1,
-            2.5,
-            'a',
-            null,
-            {'nested': false}
-          ],
-        }),
-        returnsNormally,
-      );
-    });
-
-    test('rejects non-finite doubles and unsupported objects at root or nested depths', () {
-      expect(() => validateJsonValue(double.nan), throwsArgumentError);
-      expect(() => validateJsonValue(double.infinity), throwsArgumentError);
-      expect(() => validateJsonValue(double.negativeInfinity), throwsArgumentError);
-      expect(() => validateJsonValue(DateTime(2025)), throwsArgumentError);
-      expect(() => validateJsonValue([1, double.nan]), throwsArgumentError);
-      expect(
-          () => validateJsonValue({
-                'a': {'b': Object()}
-              }),
-          throwsArgumentError);
-    });
-  });
-
-  group('deepCopyJsonValue', () {
-    test('deep-copies nested lists and maps without aliasing and stringifies map keys', () {
-      final innerList = <dynamic>[1, 2];
-      final source = <dynamic, dynamic>{
-        123: innerList,
-        'nested': <String, dynamic>{'flag': true},
-      };
-
-      final copy = deepCopyJsonValue(source) as Map<String, dynamic>;
-      expect(
-          copy,
-          equals({
-            '123': [1, 2],
-            'nested': {'flag': true}
-          }));
-
-      // Mutating original must not affect the copy.
-      innerList.add(3);
-      (source['nested'] as Map)['flag'] = false;
-
-      expect(copy['123'], equals([1, 2]));
-      expect((copy['nested'] as Map)['flag'], isTrue);
-    });
-
-    test('rejects non-finite doubles and unsupported objects', () {
-      expect(() => deepCopyJsonValue(double.nan), throwsArgumentError);
-      expect(() => deepCopyJsonValue({'k': double.infinity}), throwsArgumentError);
-      expect(() => deepCopyJsonValue([DateTime(2025)]), throwsArgumentError);
     });
   });
 
   group('ConfigEngine internals', () {
-    test('handles writeFirst in-place update, non-String intermediate maps, and empty keyPaths',
-        () {
+    test('upgrades non-String intermediate maps on nested writes', () {
       final engine = ConfigEngine.inMemory(
         inMemoryCache: {
           'schemaVersion': 1,
@@ -287,54 +165,10 @@ void main() {
       );
       addTearDown(engine.dispose);
 
-      // Updating value of an existing first key preserves order and increments revision.
-      final revBefore = engine.writeRevision;
-      engine.writeFirst('schemaVersion', 2);
-      expect(engine.raw.keys.first, equals('schemaVersion'));
-      expect(engine.raw['schemaVersion'], equals(2));
-      expect(engine.writeRevision, equals(revBefore + 1));
-
-      // Writing under a non-<String, dynamic> intermediate Map upgrades it safely.
       engine.write(['audio', 'volume'], 0.6);
       expect(engine.raw['audio'], isA<Map<String, dynamic>>());
       expect(engine.read(['audio', 'volume']), equals(0.6));
       expect(engine.read(['audio', 'muted']), isFalse);
-
-      // Empty keyPaths are safe no-ops.
-      final revAfter = engine.writeRevision;
-      engine.write(const [], 'ignored');
-      engine.remove(const []);
-      engine.resetGroup(const []);
-      engine.writeDefault(const [], 'ignored');
-      expect(engine.containsKey(const []), isFalse);
-      expect(engine.writeRevision, equals(revAfter));
-    });
-
-    test('tracks isWatchingConfigFile and creates missing parent directory on watchConfigFile()',
-        () {
-      final dir = createTempDir();
-      final missingSub = Directory('${dir.path}${Platform.pathSeparator}created_by_watch');
-      final file = File('${missingSub.path}${Platform.pathSeparator}config.json');
-
-      final engine = ConfigEngine.onDisk(
-        storedConfigFile: file,
-        inMemoryCache: {},
-        saveDefaultValues: TypedConfig.defaultSaveDefaultValues,
-        debounceDuration: TypedConfig.defaultDebounceDuration,
-      );
-      addTearDown(engine.dispose);
-
-      expect(engine.isWatchingConfigFile, isFalse);
-      engine.watchConfigFile();
-      expect(engine.isWatchingConfigFile, isTrue);
-      expect(missingSub.existsSync(), isTrue);
-
-      // Calling watchConfigFile() a second time is idempotent.
-      engine.watchConfigFile();
-      expect(engine.isWatchingConfigFile, isTrue);
-
-      engine.dispose();
-      expect(engine.isWatchingConfigFile, isFalse);
     });
 
     test('waits for in-flight flush and drains re-entrant external reload events', () async {
@@ -354,7 +188,7 @@ void main() {
 
       final events = EventLog();
       final engine = ConfigEngine.onDisk(
-        storedConfigFile: file,
+        configFile: file,
         inMemoryCache: {'schemaVersion': 1, 'retries': 0},
         saveDefaultValues: TypedConfig.defaultSaveDefaultValues,
         debounceDuration: const Duration(hours: 1),

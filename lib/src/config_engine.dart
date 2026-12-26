@@ -7,20 +7,20 @@ import 'package:meta/meta.dart';
 
 final class ConfigEngine {
   // Configuration
-  final File? _storedConfigFile;
+  final File? _configFile;
   final int schemaVersion;
   final bool saveDefaultValues;
-  final Duration? debounceDuration;
+  final Duration? _debounceDuration;
   final void Function(String message)? onLog;
   final void Function(Object error, StackTrace stackTrace)? onError;
 
   // In-memory store & reactive notifications
   final Map<String, dynamic> _inMemoryCache;
-  final Map<String, dynamic> _allEntryDefaultCache = {};
+  final Map<String, dynamic> _defaultsCache = {};
   final StreamController<List<String>> _changeController = StreamController.broadcast();
 
   // Disk persistence & lifecycle
-  Timer? _debouncedTimer;
+  Timer? _debounceTimer;
   Future<void>? _activeFlush;
   int _writeRevision = 0;
   int _flushedRevision = 0;
@@ -35,15 +35,16 @@ final class ConfigEngine {
 
   /// Creates a file-backed engine with debounced disk persistence.
   ConfigEngine.onDisk({
-    required File storedConfigFile,
+    required File configFile,
     required Map<String, dynamic> inMemoryCache,
     String? initialDiskContent,
     this.schemaVersion = 1,
     required this.saveDefaultValues,
-    required Duration this.debounceDuration,
+    required Duration debounceDuration,
     this.onLog,
     this.onError,
-  })  : _storedConfigFile = storedConfigFile.absolute,
+  })  : _configFile = configFile.absolute,
+        _debounceDuration = debounceDuration,
         _inMemoryCache = inMemoryCache,
         _lastFlushedContent = initialDiskContent;
 
@@ -54,20 +55,14 @@ final class ConfigEngine {
     required this.saveDefaultValues,
     this.onLog,
     this.onError,
-  })  : _storedConfigFile = null,
-        _inMemoryCache = inMemoryCache,
-        debounceDuration = null;
+  })  : _configFile = null,
+        _debounceDuration = null,
+        _inMemoryCache = inMemoryCache;
 
   /// Whether this configuration engine has been disposed.
   bool get isDisposed => _isDisposed;
 
-  /// Whether the configuration file is actively being watched for external changes.
-  bool get isWatchingConfigFile => _configFileWatcherSub != null;
-
-  bool get _isCacheNeedsSave => _writeRevision != _flushedRevision;
-
-  /// Monotonic counter incremented on every in-memory write, removal, or reset.
-  int get writeRevision => _writeRevision;
+  bool get _hasUnsavedChanges => _writeRevision != _flushedRevision;
 
   void _ensureNotDisposed() {
     if (_isDisposed) {
@@ -75,18 +70,39 @@ final class ConfigEngine {
     }
   }
 
-  // Add typed_config for each log
-  void _log(String message) {
+  /// Forwards a prefixed informational [message] to [onLog].
+  void log(String message) {
     onLog?.call('[typed_config] $message');
   }
 
   /// Logs [message] and forwards [error] and [stackTrace] to [onError].
   void reportError(String message, Object error, StackTrace stackTrace) {
-    _log(message);
+    log(message);
     onError?.call(error, stackTrace);
   }
 
-  /// Traverses [inMemoryCache] to read the value of leaf key in keyPath.
+  Map<String, dynamic> _ensureParentMap(Map<String, dynamic> root, List<String> keyPath) {
+    var current = root;
+    for (int i = 0; i < keyPath.length - 1; i++) {
+      final segmentKey = keyPath[i];
+      final next = current[segmentKey];
+
+      if (next is Map<String, dynamic>) {
+        current = next;
+      } else if (next is Map) {
+        final converted = Map<String, dynamic>.from(next);
+        current[segmentKey] = converted;
+        current = converted;
+      } else {
+        final newMap = <String, dynamic>{};
+        current[segmentKey] = newMap;
+        current = newMap;
+      }
+    }
+    return current;
+  }
+
+  /// Traverses the in-memory cache to read the value at [keyPath].
   ///
   /// [keyPath] is the sequence of nested map keys leading to the target value (e.g. `['audio',
   /// 'volume']` reaches `json['audio']['volume']`).
@@ -100,43 +116,22 @@ final class ConfigEngine {
     return current;
   }
 
+  /// Writes a deep copy of [value] at [keyPath] and schedules a debounced save.
   void write(List<String> keyPath, dynamic value) {
     _ensureNotDisposed();
     if (keyPath.isEmpty) return;
 
     final copiedValue = deepCopyJsonValue(value);
-    Map<String, dynamic> currentCache = _inMemoryCache;
+    final parent = _ensureParentMap(_inMemoryCache, keyPath);
 
-    // Create new map if not exist
-    for (int i = 0; i < keyPath.length - 1; i++) {
-      final segmentKey = keyPath[i];
-      final next = currentCache[segmentKey];
-
-      if (next is Map<String, dynamic>) {
-        currentCache = next;
-      } else if (next is Map) {
-        final converted = Map<String, dynamic>.from(next);
-        currentCache[segmentKey] = converted;
-        currentCache = converted;
-      } else {
-        // If missing or not a map, create a fresh map.
-        final newMap = <String, dynamic>{};
-        currentCache[segmentKey] = newMap;
-        currentCache = newMap;
-      }
-    }
-
-    // Return if new value == old value
-    if (currentCache.containsKey(keyPath.last) &&
-        const DeepCollectionEquality().equals(currentCache[keyPath.last], copiedValue)) {
+    if (parent.containsKey(keyPath.last) &&
+        const DeepCollectionEquality().equals(parent[keyPath.last], copiedValue)) {
       return;
     }
 
-    currentCache[keyPath.last] = copiedValue;
+    parent[keyPath.last] = copiedValue;
     _writeRevision++;
-    if (_changeController.isClosed == false) {
-      _changeController.add(keyPath);
-    }
+    _changeController.add(keyPath);
     _debouncedSave();
   }
 
@@ -145,12 +140,12 @@ final class ConfigEngine {
     _ensureNotDisposed();
     final copiedValue = deepCopyJsonValue(value);
 
-    // If it's already the first key and has the exact value, nothing to do
+    // If it's already the first key and has the exact value, nothing to do.
     if (_inMemoryCache.keys.isNotEmpty && _inMemoryCache.keys.first == key) {
       if (const DeepCollectionEquality().equals(_inMemoryCache[key], copiedValue)) return;
       _inMemoryCache[key] = copiedValue;
     } else {
-      // Rebuild the map with [key] as the first entry
+      // Rebuild the map with [key] as the first entry.
       final remaining = Map<String, dynamic>.from(_inMemoryCache)..remove(key);
       _inMemoryCache.clear();
       _inMemoryCache[key] = copiedValue;
@@ -158,9 +153,7 @@ final class ConfigEngine {
     }
 
     _writeRevision++;
-    if (!_changeController.isClosed) {
-      _changeController.add([key]);
-    }
+    _changeController.add([key]);
     _debouncedSave();
   }
 
@@ -173,51 +166,38 @@ final class ConfigEngine {
     _writeRevision++;
   }
 
-  /// Write default value for [keyPath] if [saveDefaultValues] is true, cache it to
-  /// [allEntriesDefaultValue].
+  /// Caches and writes the default value for [keyPath] when [saveDefaultValues] is `true`.
   void writeDefault(List<String> keyPath, dynamic encodedDefault) {
     _ensureNotDisposed();
     if (!saveDefaultValues || keyPath.isEmpty) return;
 
     final copiedDefault = deepCopyJsonValue(encodedDefault);
-    Map<String, dynamic> currentCache = _allEntryDefaultCache;
+    final parent = _ensureParentMap(_defaultsCache, keyPath);
+    parent[keyPath.last] = copiedDefault;
 
-    for (int i = 0; i < keyPath.length - 1; i++) {
-      final segmentKey = keyPath[i];
-      final next = currentCache[segmentKey];
-      if (next is Map<String, dynamic>) {
-        currentCache = next;
-      } else {
-        final newMap = <String, dynamic>{};
-        currentCache[segmentKey] = newMap;
-        currentCache = newMap;
-      }
-    }
-    currentCache[keyPath.last] = copiedDefault;
-
-    if (saveDefaultValues && !containsKey(keyPath)) {
+    if (!containsKey(keyPath)) {
       write(keyPath, copiedDefault);
     }
   }
 
+  /// Removes the entry at [keyPath], pruning any ancestor maps that become empty.
   void remove(List<String> keyPath) {
     _ensureNotDisposed();
     if (keyPath.isEmpty) return;
 
     final parents = <Map<dynamic, dynamic>>[];
-    dynamic currentCache = _inMemoryCache;
-    // Traverse to the parent map of the leaf key in key path
+    dynamic current = _inMemoryCache;
     for (int i = 0; i < keyPath.length - 1; i++) {
-      if (currentCache is! Map) return;
-      parents.add(currentCache);
-      currentCache = currentCache[keyPath[i]];
+      if (current is! Map) return;
+      parents.add(current);
+      current = current[keyPath[i]];
     }
 
-    if (currentCache is Map && currentCache.containsKey(keyPath.last)) {
-      currentCache.remove(keyPath.last);
+    if (current is Map && current.containsKey(keyPath.last)) {
+      current.remove(keyPath.last);
 
-      // Prune ancestor maps that became empty after removing the leaf
-      var child = currentCache;
+      // Prune ancestor maps that became empty after removing the leaf.
+      var child = current;
       for (int i = parents.length - 1; i >= 0; i--) {
         if (child.isNotEmpty) break;
         parents[i].remove(keyPath[i]);
@@ -225,38 +205,35 @@ final class ConfigEngine {
       }
 
       _writeRevision++;
-      if (_changeController.isClosed == false) {
-        _changeController.add(keyPath);
-      }
+      _changeController.add(keyPath);
       _debouncedSave();
     }
   }
 
-  /// Reset all entries to defaults if [saveDefaultValues] is true or clears it if not.
-  void resetAll() {
+  /// Resets all entries to defaults when [saveDefaultValues] is `true`, or clears them otherwise.
+  void resetAll(String schemaVersionKey) {
     _ensureNotDisposed();
-    _inMemoryCache.clear();
+    _inMemoryCache
+      ..clear()
+      ..[schemaVersionKey] = schemaVersion;
 
-    // If saving defaults, restore the defaults template
-    if (saveDefaultValues && _allEntryDefaultCache.isNotEmpty) {
-      _inMemoryCache.addAll(deepCopyJsonValue(_allEntryDefaultCache) as Map<String, dynamic>);
+    if (saveDefaultValues && _defaultsCache.isNotEmpty) {
+      _inMemoryCache.addAll(deepCopyJsonValue(_defaultsCache) as Map<String, dynamic>);
     }
 
     _writeRevision++;
-    if (_changeController.isClosed == false) {
-      _changeController.add(const []); // Notify all listeners
-    }
+    _changeController.add(const []); // Notify all listeners
     _debouncedSave();
   }
 
-  /// Resets all entries under [keyPath] to defaults if [saveDefaultValues] is true, or removes the
-  /// group subtree from storage if not.
+  /// Resets all entries under [keyPath] to defaults when [saveDefaultValues] is `true`, or removes
+  /// the group subtree from storage otherwise.
   void resetGroup(List<String> keyPath) {
     _ensureNotDisposed();
     if (keyPath.isEmpty) return;
 
     if (saveDefaultValues) {
-      dynamic groupDefaults = _allEntryDefaultCache;
+      dynamic groupDefaults = _defaultsCache;
       for (final segment in keyPath) {
         if (groupDefaults is! Map) {
           groupDefaults = null;
@@ -278,14 +255,14 @@ final class ConfigEngine {
   bool containsKey(List<String> keyPath) {
     if (keyPath.isEmpty) return false;
 
-    dynamic currentCache = raw;
+    dynamic current = _inMemoryCache;
 
     for (int i = 0; i < keyPath.length - 1; i++) {
-      if (currentCache is! Map) return false;
-      currentCache = currentCache[keyPath[i]];
+      if (current is! Map) return false;
+      current = current[keyPath[i]];
     }
 
-    return currentCache is Map && currentCache.containsKey(keyPath.last);
+    return current is Map && current.containsKey(keyPath.last);
   }
 
   /// Returns a broadcast stream that emits change events affecting [keyPath].
@@ -301,7 +278,7 @@ final class ConfigEngine {
     return _changeController.stream.where((changedPath) {
       if (changedPath.isEmpty) return true;
 
-      // Match if changedPath is a parent of keyPath OR keyPath is a prefix of changedPath
+      // Match if changedPath is a parent of keyPath OR keyPath is a prefix of changedPath.
       final minLength = changedPath.length < keyPath.length ? changedPath.length : keyPath.length;
       for (int i = 0; i < minLength; i++) {
         if (keyPath[i] != changedPath[i]) return false;
@@ -310,56 +287,40 @@ final class ConfigEngine {
     });
   }
 
-  /// Starts watching [storedConfigFile] for external modifications.
+  /// Starts watching the configured file for external modifications.
   ///
-  /// Watches the parent directory to detect in-place edits as well as atomic file save (safe saves)
-  /// performed by modern text editors.
+  /// Watches the parent directory to detect in-place edits as well as atomic file saves (safe
+  /// saves) performed by modern text editors.
   void watchConfigFile({Duration debounceDuration = const Duration(milliseconds: 100)}) {
-    final configFile = _storedConfigFile;
-    if (_isDisposed || configFile == null || _configFileWatcherSub != null) return;
+    if (_isDisposed || _configFile == null || _configFileWatcherSub != null) return;
 
-    final parentDir = configFile.parent;
+    final parentDir = _configFile.parent;
     if (!parentDir.existsSync()) {
       parentDir.createSync(recursive: true);
     }
 
-    final targetPath = normalizeFilePath(configFile.path);
-    final targetFileName = targetPath.substring(targetPath.lastIndexOf(Platform.pathSeparator) + 1);
-    bool isTargetFile(String path) {
-      var sep = path.lastIndexOf('/');
-      if (Platform.isWindows) {
-        final backslash = path.lastIndexOf('\\');
-        if (backslash > sep) sep = backslash;
-      }
-      final name = path.substring(sep + 1);
-      final matchesName =
-          Platform.isWindows ? name.toLowerCase() == targetFileName : name == targetFileName;
-      return matchesName && normalizeFilePath(path) == targetPath;
-    }
+    final targetPath = normalizeFilePath(_configFile.path);
 
     _configFileWatcherSub = parentDir.watch().listen(
       (event) {
-        // Match direct modifications as well as move/rename destinations (atomic editor saves)
-        bool isTarget = isTargetFile(event.path);
-        if (!isTarget && event is FileSystemMoveEvent && event.destination != null) {
-          isTarget = isTargetFile(event.destination!);
-        }
-
+        // Match direct modifications as well as move/rename destinations (atomic editor saves).
+        final isTarget = normalizeFilePath(event.path) == targetPath ||
+            (event is FileSystemMoveEvent &&
+                event.destination != null &&
+                normalizeFilePath(event.destination!) == targetPath);
         if (!isTarget) return;
 
         _configFileReloadTimer?.cancel();
         _configFileReloadTimer = Timer(debounceDuration, _handleExternalFileChange);
       },
       onError: (Object error, StackTrace stackTrace) {
-        _log('File watcher error: $error');
-        onError?.call(error, stackTrace);
+        reportError('File watcher error: $error', error, stackTrace);
       },
     );
   }
 
   Future<void> _handleExternalFileChange() async {
-    final configFile = _storedConfigFile;
-    if (_isDisposed || configFile == null) return;
+    if (_isDisposed || _configFile == null) return;
 
     if (_isReloading) {
       _reloadPending = true;
@@ -370,7 +331,7 @@ final class ConfigEngine {
     try {
       do {
         _reloadPending = false;
-        await _reloadFromDisk(configFile);
+        await _reloadFromDisk(_configFile);
       } while (_reloadPending && !_isDisposed);
     } finally {
       _isReloading = false;
@@ -389,7 +350,7 @@ final class ConfigEngine {
     final flushedRevisionBeforeRead = _flushedRevision;
 
     List<int>? rawBytes;
-    // Retry briefly to handle transient file lock contention (common on Windows during editor saves)
+    // Retry briefly to handle transient file lock contention (common on Windows during editor saves).
     for (int attempt = 0; attempt < 3; attempt++) {
       try {
         rawBytes = await configFile.readAsBytes();
@@ -399,8 +360,7 @@ final class ConfigEngine {
       } on FileSystemException catch (e, s) {
         if (attempt == 2) {
           if (!_isDisposed) {
-            _log('Failed to read ${configFile.path} after external change: $e');
-            onError?.call(e, s);
+            reportError('Failed to read ${configFile.path} after external change: $e', e, s);
           }
           return;
         }
@@ -421,24 +381,23 @@ final class ConfigEngine {
     final dynamic decoded;
     try {
       content = utf8.decode(rawBytes);
-      // Echo prevention: ignore if file content matches what we last flushed
+      // Echo prevention: ignore if file content matches what we last flushed.
       if (content == _lastFlushedContent) return;
       decoded = jsonDecode(content);
     } on FormatException catch (e, s) {
-      _log('Failed to parse ${configFile.path} after external change: $e');
-      onError?.call(e, s);
+      reportError('Failed to parse ${configFile.path} after external change: $e', e, s);
       return;
     }
 
     if (decoded is! Map<String, dynamic>) {
       const error = FormatException('Config file content is not a JSON object.');
-      _log('Failed to reload ${configFile.path}: ${error.message}');
-      onError?.call(error, StackTrace.current);
+      reportError(
+          'Failed to reload ${configFile.path}: ${error.message}', error, StackTrace.current);
       return;
     }
 
-    // Disk wins: cancel pending debounced saves, update cache, and dispatch events to streams
-    _debouncedTimer?.cancel();
+    // Disk wins: cancel pending debounced saves, update cache, and dispatch events to streams.
+    _debounceTimer?.cancel();
     _flushedRevision = _writeRevision;
     _lastFlushedContent = content;
 
@@ -446,21 +405,18 @@ final class ConfigEngine {
     _inMemoryCache.clear();
     _inMemoryCache.addAll(decoded);
 
-    if (!_changeController.isClosed) {
-      for (final path in changedPaths) {
-        _changeController.add(path);
-      }
+    for (final path in changedPaths) {
+      _changeController.add(path);
     }
 
-    _log('Reloaded configuration from disk (${changedPaths.length} setting(s) changed).');
+    log('Reloaded configuration from disk (${changedPaths.length} setting(s) changed).');
   }
 
   void _debouncedSave() {
-    final delay = debounceDuration;
-    if (_storedConfigFile == null || delay == null || _isDisposed) return;
+    if (_configFile == null || _debounceDuration == null || _isDisposed) return;
 
-    _debouncedTimer?.cancel();
-    _debouncedTimer = Timer(delay, () {
+    _debounceTimer?.cancel();
+    _debounceTimer = Timer(_debounceDuration, () {
       // Errors are logged and forwarded to onError inside flush(); absorb here
       // so background debounced saves never surface as unhandled errors.
       flush().catchError((Object _) {});
@@ -476,11 +432,11 @@ final class ConfigEngine {
   /// Retries briefly on transient [FileSystemException]s before logging, reporting to [onError],
   /// and rethrowing the error.
   Future<void> flush() {
-    if (_storedConfigFile == null || _isDisposed) return Future<void>.value();
+    if (_configFile == null || _isDisposed) return Future<void>.value();
     if (_activeFlush != null) return _activeFlush!;
-    if (!_isCacheNeedsSave) return Future<void>.value();
+    if (!_hasUnsavedChanges) return Future<void>.value();
 
-    final future = _performFlush(_storedConfigFile);
+    final future = _performFlush(_configFile);
     _activeFlush = future;
     return future;
   }
@@ -496,11 +452,11 @@ final class ConfigEngine {
 
     try {
       // Loop until disk catches up with all writes (including ones arriving mid-I/O).
-      while (_isCacheNeedsSave && !_isDisposed) {
-        _debouncedTimer?.cancel();
+      while (_hasUnsavedChanges && !_isDisposed) {
+        _debounceTimer?.cancel();
 
         try {
-          if (await configFile.parent.exists() == false) {
+          if (!await configFile.parent.exists()) {
             await configFile.parent.create(recursive: true);
           }
 
@@ -514,7 +470,7 @@ final class ConfigEngine {
           // Bail if dispose() already saved synchronously, avoiding a stale overwrite.
           if (_isDisposed) {
             try {
-              if (await tempConfig.exists()) await tempConfig.delete();
+              await tempConfig.delete();
             } catch (_) {}
             return;
           }
@@ -534,32 +490,21 @@ final class ConfigEngine {
           _flushedRevision = targetRevision;
           _lastFlushedContent = encodedCache;
           retryAttempt = 0;
-          _log('Saved configuration to ${configFile.path}');
-        } on FileSystemException catch (e, s) {
+          log('Saved configuration to ${configFile.path}');
+        } catch (e, s) {
           try {
-            if (await tempConfig.exists()) await tempConfig.delete();
+            await tempConfig.delete();
           } catch (_) {}
 
           if (_isDisposed) return;
 
-          if (retryAttempt < retryDelays.length) {
+          if (e is FileSystemException && retryAttempt < retryDelays.length) {
             final delay = retryDelays[retryAttempt++];
             await Future<void>.delayed(delay);
             continue;
           }
 
-          _log('Failed to save configuration to ${configFile.path}: $e');
-          onError?.call(e, s);
-          rethrow;
-        } catch (e, s) {
-          try {
-            if (await tempConfig.exists()) await tempConfig.delete();
-          } catch (_) {}
-
-          if (_isDisposed) return;
-
-          _log('Failed to save configuration to ${configFile.path}: $e');
-          onError?.call(e, s);
+          reportError('Failed to save configuration to ${configFile.path}: $e', e, s);
           rethrow;
         }
       }
@@ -568,6 +513,8 @@ final class ConfigEngine {
     }
   }
 
+  /// Releases active timers, watchers, and streams, optionally saving pending changes
+  /// synchronously.
   void dispose({bool flush = true}) {
     if (_isDisposed) return;
     _isDisposed = true;
@@ -576,24 +523,24 @@ final class ConfigEngine {
     _configFileReloadTimer = null;
     _configFileWatcherSub?.cancel();
     _configFileWatcherSub = null;
-    _debouncedTimer?.cancel();
-    _debouncedTimer = null;
+    _debounceTimer?.cancel();
+    _debounceTimer = null;
     _changeController.close();
 
-    if (flush && _storedConfigFile != null && _isCacheNeedsSave) {
-      final tempConfig = File('${_storedConfigFile.path}.dispose.tmp');
+    if (flush && _configFile != null && _hasUnsavedChanges) {
+      final tempConfig = File('${_configFile.path}.dispose.tmp');
       try {
-        if (_storedConfigFile.parent.existsSync() == false) {
-          _storedConfigFile.parent.createSync(recursive: true);
+        if (!_configFile.parent.existsSync()) {
+          _configFile.parent.createSync(recursive: true);
         }
 
         final encodedCache = const JsonEncoder.withIndent('  ').convert(_inMemoryCache);
         tempConfig.writeAsStringSync(encodedCache, flush: true);
 
         try {
-          tempConfig.renameSync(_storedConfigFile.path);
+          tempConfig.renameSync(_configFile.path);
         } on FileSystemException {
-          tempConfig.copySync(_storedConfigFile.path);
+          tempConfig.copySync(_configFile.path);
           try {
             tempConfig.deleteSync();
           } catch (_) {}
@@ -601,13 +548,12 @@ final class ConfigEngine {
 
         _flushedRevision = _writeRevision;
         _lastFlushedContent = encodedCache;
-        _log('Synchronously saved configuration on dispose.');
+        log('Synchronously saved configuration on dispose.');
       } catch (e, s) {
         try {
-          if (tempConfig.existsSync()) tempConfig.deleteSync();
+          tempConfig.deleteSync();
         } catch (_) {}
-        _log('Failed to save configuration on dispose: $e');
-        onError?.call(e, s);
+        reportError('Failed to save configuration on dispose: $e', e, s);
       }
     }
   }
@@ -636,8 +582,7 @@ String normalizeFilePath(String path) {
     resolved = preNormalized;
   }
 
-  final normalized = Uri.file(resolved).normalizePath().toFilePath();
-  return Platform.isWindows ? normalized.toLowerCase() : normalized;
+  return Platform.isWindows ? resolved.toLowerCase() : resolved;
 }
 
 /// Validates that [value] (and any nested [Map] / [List] entries) can be encoded as JSON.
@@ -714,34 +659,26 @@ dynamic deepCopyJsonValue(dynamic value) {
 /// Recursively computes which key paths changed between [oldMap] and [newMap].
 @visibleForTesting
 List<List<String>> diffKeyPaths(
-  Map<String, dynamic> oldMap,
-  Map<String, dynamic> newMap, {
+  Map<dynamic, dynamic> oldMap,
+  Map<dynamic, dynamic> newMap, {
   List<String> prefix = const [],
 }) {
   final changedPaths = <List<String>>[];
   final allKeys = {...oldMap.keys, ...newMap.keys};
 
   for (final key in allKeys) {
-    final currentPath = [...prefix, key];
+    final currentPath = [...prefix, key.toString()];
     final hasOld = oldMap.containsKey(key);
     final hasNew = newMap.containsKey(key);
 
-    if (!hasOld && hasNew) {
-      changedPaths.add(currentPath);
-    } else if (hasOld && !hasNew) {
+    if (hasOld != hasNew) {
       changedPaths.add(currentPath);
     } else {
       final oldVal = oldMap[key];
       final newVal = newMap[key];
 
       if (oldVal is Map && newVal is Map) {
-        changedPaths.addAll(
-          diffKeyPaths(
-            Map<String, dynamic>.from(oldVal),
-            Map<String, dynamic>.from(newVal),
-            prefix: currentPath,
-          ),
-        );
+        changedPaths.addAll(diffKeyPaths(oldVal, newVal, prefix: currentPath));
       } else if (!const DeepCollectionEquality().equals(oldVal, newVal)) {
         changedPaths.add(currentPath);
       }

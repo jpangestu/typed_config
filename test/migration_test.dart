@@ -6,28 +6,15 @@ import 'helpers/test_schemas.dart';
 
 void main() {
   group('Schema version validation & initial setup', () {
-    test('rejects schemaVersion < 1 in both inMemory and initialize', () async {
-      expect(
-        () => TypedConfig.inMemory(create: BasicConfig.new, schemaVersion: 0),
-        throwsArgumentError,
-      );
-      expect(
-        () => TypedConfig.inMemory(create: BasicConfig.new, schemaVersion: -2),
-        throwsArgumentError,
-      );
+    test('rejects invalid schemaVersion (< 1) and migration keys (< 2 or > schemaVersion)',
+        () async {
+      for (final badVersion in [0, -2]) {
+        expect(
+          () => TypedConfig.inMemory(create: BasicConfig.new, schemaVersion: badVersion),
+          throwsArgumentError,
+        );
+      }
 
-      final dir = createTempDir();
-      await expectLater(
-        () => TypedConfig.initialize(
-          configFile: tempFile(dir),
-          create: BasicConfig.new,
-          schemaVersion: 0,
-        ),
-        throwsArgumentError,
-      );
-    });
-
-    test('rejects invalid migration target versions (< 2 or > schemaVersion)', () async {
       for (final badKey in [-1, 0, 1]) {
         expect(
           () => TypedConfig.inMemory(
@@ -57,8 +44,17 @@ void main() {
         throwsArgumentError,
       );
 
+      // initialize() fails fast before touching disk.
       final dir = createTempDir();
       final file = tempFile(dir);
+      await expectLater(
+        () => TypedConfig.initialize(
+          configFile: file,
+          create: BasicConfig.new,
+          schemaVersion: 0,
+        ),
+        throwsArgumentError,
+      );
       await expectLater(
         () => TypedConfig.initialize(
           configFile: file,
@@ -68,16 +64,6 @@ void main() {
         ),
         throwsArgumentError,
       );
-      await expectLater(
-        () => TypedConfig.initialize(
-          configFile: file,
-          create: BasicConfig.new,
-          schemaVersion: 2,
-          migrations: {1: (_) {}},
-        ),
-        throwsArgumentError,
-      );
-      // Fails fast before touching disk.
       expect(file.existsSync(), isFalse);
 
       // Empty migrations map is still valid at schemaVersion 1.
@@ -91,41 +77,40 @@ void main() {
       expect(valid.username.value, equals('guest'));
     });
 
-    test('skips migrations on first setup and stamps schemaVersion at key index 0', () async {
+    test('skips migrations on first setup (missing file, empty {}, and empty inMemory)', () async {
       var ran = false;
       final dir = createTempDir();
-      final file = tempFile(dir);
+      final missingFile = tempFile(dir, 'missing.json');
 
       final config = trackConfig(
         await TypedConfig.initialize(
-          configFile: file,
+          configFile: missingFile,
           create: BasicConfig.new,
           saveDefaultValues: true,
           schemaVersion: 3,
-          migrations: {
-            2: (_) => ran = true,
-            3: (_) => ran = true,
-          },
+          migrations: {2: (_) => ran = true, 3: (_) => ran = true},
         ),
       );
 
-      expect(ran, isFalse);
-      final disk = readJsonFile(file);
-      expect(disk.keys.first, equals(TypedConfig.schemaVersionKey));
-      expect(disk[TypedConfig.schemaVersionKey], equals(3));
-      expect(config.username.value, equals('guest'));
-    });
+      final emptyFile = tempFile(dir, 'empty.json');
+      await emptyFile.writeAsString('{}');
+      final fromEmpty = trackConfig(
+        await TypedConfig.initialize(
+          configFile: emptyFile,
+          create: BasicConfig.new,
+          schemaVersion: 3,
+          migrations: {2: (_) => ran = true, 3: (_) => ran = true},
+        ),
+      );
 
-    test('skips migrations on first setup in inMemory when initialData is null or empty', () {
-      var ran = false;
-      final c1 = trackConfig(
+      final inMemNull = trackConfig(
         TypedConfig.inMemory(
           create: BasicConfig.new,
           schemaVersion: 3,
           migrations: {2: (_) => ran = true, 3: (_) => ran = true},
         ),
       );
-      final c2 = trackConfig(
+      final inMemEmpty = trackConfig(
         TypedConfig.inMemory(
           create: BasicConfig.new,
           initialData: const {},
@@ -135,8 +120,14 @@ void main() {
       );
 
       expect(ran, isFalse);
-      expect(c1.username.value, equals('guest'));
-      expect(c2.username.value, equals('guest'));
+      final disk = readJsonFile(missingFile);
+      expect(disk.keys.first, equals(TypedConfig.schemaVersionKey));
+      expect(disk[TypedConfig.schemaVersionKey], equals(3));
+      expect(readJsonFile(emptyFile), equals({TypedConfig.schemaVersionKey: 3}));
+      expect(config.username.value, equals('guest'));
+      expect(fromEmpty.username.value, equals('guest'));
+      expect(inMemNull.username.value, equals('guest'));
+      expect(inMemEmpty.username.value, equals('guest'));
     });
 
     test('treats unversioned or invalid schemaVersion values as v1 and logs completed steps',
@@ -356,6 +347,9 @@ void main() {
           schemaVersion: 2,
           migrations: {
             2: (m) {
+              // Also overwrite schemaVersion in-place so write([schemaVersionKey], 2) is a no-op,
+              // verifying that post-migration dirty marking still persists raw-only edits.
+              m.raw[TypedConfig.schemaVersionKey] = 2;
               m.raw['username'] = 'afterRaw';
             },
           },
