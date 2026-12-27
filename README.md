@@ -471,6 +471,36 @@ class ThemeSelector extends ConsumerWidget {
   }
 }
 ```
+
+> [!NOTE]
+> **Known Dart 3.13+ Compiler Bug ([dart-lang/sdk#64817](https://github.com/dart-lang/sdk/issues/64817)):**
+> Reading `appConfig.ui.themeMode.provider` inside a widget (like above) works fine. However, if you use Dart 3.13+ primary constructors (`AppConfig(super.builder)`) **and** read a config entry inside another `Provider` in a different file, the Dart compiler may crash with `UnknownType.hasNonObjectMemberAccess`:
+>
+> ```dart
+> // ❌ May crash the compiler when `AppConfig` / `UiConfig` use `(super.builder)` without explicit field types:
+> final activeThemeProvider = Provider<ThemeMode>((ref) {
+>   final appConfig = ref.watch(appConfigProvider);
+>   return ref.watch(appConfig.ui.themeMode.provider);
+> });
+> ```
+>
+> **Fix:** Add `ConfigBuilder` once on your config and group class headers so every provider in your app works without repeating types on each field:
+>
+> ```dart
+> // ✅ Fix:
+> // ignore_for_file: type_init_formals
+>
+> final class AppConfig(ConfigBuilder super.builder) extends TypedConfig {
+>   final language = builder.define('language', 'en');
+>   final ui = builder.group('ui', UiConfig.new);
+> }
+>
+> final class UiConfig(ConfigBuilder super.builder) extends ConfigGroup {
+>   final themeMode = builder.defineEnum('themeMode', ThemeMode.system, values: ThemeMode.values);
+> }
+> ```
+>
+> **Alternatives (without `// ignore`):** Put the type on the derived provider variable (`final Provider<ThemeMode> activeThemeProvider = Provider((ref) => ...);`), or explicitly type the `ConfigEntry<T>` field.
 </details>
 
 ---
