@@ -67,11 +67,15 @@ final class AppConfig(super.builder) extends TypedConfig {
 final class UiConfig(super.builder) extends ConfigGroup {
   final themeMode = builder.defineEnum('themeMode', ThemeMode.system, values: ThemeMode.values);
   final compactMode = builder.define('compactMode', false);
-  final fontScale = builder.define('fontScale', 1.0);
+  final fontScale = builder.define(
+    'fontScale',
+    1.0,
+    normalize: (v) => v.clamp(0.5, 2.0), // Optional: clamp/canonicalize values on read & write
+  );
 }
 ```
 
-> **Tip:** `builder.group('ui', UiConfig.new)` namespaces all child entries under `"ui"`, nesting them into structured JSON on disk (`{"ui": {"themeMode": ...}}`) and can be accessed with `appConfig.ui.themeMode`.
+> **Tip:** `builder.group('ui', UiConfig.new)` namespaces all child entries under `"ui"`, nesting them into structured JSON on disk (`{"ui": {"themeMode": ...}}`) and can be accessed with `appConfig.ui.themeMode`. You can also pass `validate: (v) => ...` to `define()`, `defineList()`, or `defineMap()` to reject invalid writes (`ArgumentError`) and fall back to defaults on invalid stored values.
 
 
 
@@ -107,12 +111,12 @@ final class UiConfig extends ConfigGroup {
   UiConfig(super.builder)
       : themeMode = builder.defineEnum('themeMode', ThemeMode.system, values: ThemeMode.values),
         compactMode = builder.define('compactMode', false),
-        fontScale = builder.define('fontScale', 1.0);
+        fontScale = builder.define('fontScale', 1.0, normalize: (v) => v.clamp(0.5, 2.0));
 }
 ```
 
 > [!WARNING]
-> **Avoid `late final`:** If you intend to save all of the default values to disk (`saveDefaultValues: true`), do not declare entries with `late final`. Because Dart evaluates `late` fields lazily upon first access, entries cannot register their default values at startup.
+> **Avoid `late final`:** Do not declare entries with `late final`. Because Dart evaluates `late` fields lazily upon first access, entries cannot register at startup for `saveDefaultValues: true`, group/config `isDefault`, or `toJson(includeDefaults: true)`.
 </details>
 
 ### 2. Initialize once in `main()`
@@ -147,8 +151,19 @@ final currentThemeMode = appConfig.ui.themeMode.value;
 // Update (immediate in memory, debounced in disk save)
 appConfig.ui.themeMode.value = ThemeMode.dark;
 
-// Check if customized (useful for showing a "Reset" button via !entry.isDefault)
+// Or derive the next value from current (handy for unmodifiable lists & maps)
+appConfig.recentProjects.update((list) => [...list, '/workspace/app']);
+appConfig.shortcuts.update((map) => {...map, 'save': 'Ctrl+Shift+S'});
+
+// Check if customized (works on individual entries, groups, and the root config)
 print(appConfig.ui.themeMode.isDefault); // false
+print(appConfig.ui.isDefault); // false
+print(appConfig.isDefault); // false
+
+// Export a deep-copied JSON snapshot (stored only, or full resolved config with defaults)
+final storedSnapshot = appConfig.toJson();
+final fullSnapshot = appConfig.toJson(includeDefaults: true);
+final uiSnapshot = appConfig.ui.toJson(includeDefaults: true);
 
 // Reset back to default
 appConfig.ui.themeMode.reset();

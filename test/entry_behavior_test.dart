@@ -1,3 +1,5 @@
+import 'dart:convert';
+
 import 'package:test/test.dart';
 import 'package:typed_config/typed_config.dart';
 
@@ -11,6 +13,63 @@ final class _TopTypeConfig extends TypedConfig {
   _TopTypeConfig(super.builder)
       : obj = builder.define<Object?>('obj', null),
         dyn = builder.define<dynamic>('dyn', 'default');
+}
+
+final class _InterleavedGroupConfig extends TypedConfig {
+  final EqualizerGroup firstGroup;
+  final ConfigEntry<String> middleEntry;
+  final EqualizerGroup lastGroup;
+
+  _InterleavedGroupConfig(super.builder)
+      : firstGroup = builder.group('firstGroup', EqualizerGroup.new),
+        middleEntry = builder.define('middleEntry', 'ok'),
+        lastGroup = builder.group('lastGroup', EqualizerGroup.new);
+}
+
+final class _ValidatedConfig extends TypedConfig {
+  final ConfigEntry<double> volume;
+  final ConfigEntry<int> port;
+  final ConfigEntry<String> label;
+  final ConfigEntry<String?> optionalTag;
+  final ConfigEntry<Point> bounds;
+  final ConfigEntry<List<String>> recent;
+  final ConfigEntry<Map<String, int>> limits;
+  final ConfigEntry<String> throwingValidator;
+
+  _ValidatedConfig(super.builder)
+      : volume = builder.define('volume', 0.8, normalize: (v) => v.clamp(0.0, 1.0)),
+        port = builder.define('port', 8080, validate: (v) => v >= 1 && v <= 65535),
+        label = builder.define(
+          'label',
+          '  default  ',
+          normalize: (v) => v.trim(),
+          validate: (v) => v.isNotEmpty,
+        ),
+        optionalTag = builder.define<String?>(
+          'optionalTag',
+          'init',
+          normalize: (v) => v?.trim(),
+          validate: (v) => v == null || v.isNotEmpty,
+        ),
+        bounds = builder.define<Point>(
+          'bounds',
+          const Point(1, 1),
+          fromJson: Point.fromJson,
+          toJson: (p) => p.toJson(),
+          normalize: (p) => Point(p.x.clamp(0, 100), p.y.clamp(0, 100)),
+          validate: (p) => p.x > 0 && p.y > 0,
+        ),
+        recent = builder.defineList<String>('recent', const [], validate: (l) => l.length <= 3),
+        limits = builder.defineMap<String, int>(
+          'limits',
+          const {'max': 10},
+          validate: (m) => m.isNotEmpty && m.values.every((v) => v > 0),
+        ),
+        throwingValidator = builder.define(
+          'throwingValidator',
+          'https://example.com',
+          validate: (v) => Uri.parse(v).hasScheme,
+        );
 }
 
 void main() {
@@ -42,6 +101,18 @@ void main() {
       expect(config.theme.value, equals(ThemeMode.dark));
       expect(config.origin.value, equals(const Point(5, 9)));
       expect(config.audio.equalizer.bass.value, equals(3.5));
+
+      // update() derives the next value from current (scalars, lists, maps, and guards).
+      config.retries.update((n) => n + 3);
+      expect(config.retries.value, equals(10));
+      expect(() => config.retries.update((_) => throw StateError('abort')), throwsStateError);
+      expect(config.retries.value, equals(10));
+
+      final collections = trackConfig(TypedConfig.inMemory(create: CollectionConfig.new));
+      collections.tags.update((list) => [...list, 'gamma']);
+      collections.labels.update((map) => {...map, 'region': 'us'});
+      expect(collections.tags.value, equals(['alpha', 'beta', 'gamma']));
+      expect(collections.labels.value, equals({'env': 'prod', 'region': 'us'}));
     });
 
     test('distinguishes missing keys from explicit null for nullable entries', () {
@@ -628,15 +699,258 @@ void main() {
 
       // Reads continue returning last cached value.
       expect(config.username.value, equals('alice'));
+      expect(config.isDefault, isFalse);
+      expect(config.audio.isDefault, isTrue);
+      expect(config.toJson()['username'], equals('alice'));
+      expect(config.audio.toJson(includeDefaults: true)['volume'], equals(0.75));
 
       // Mutations throw StateError.
       expect(() => config.username.value = 'bob', throwsStateError);
+      expect(() => config.username.update((v) => '${v}_2'), throwsStateError);
       expect(() => config.username.reset(), throwsStateError);
       expect(() => config.audio.resetAll(), throwsStateError);
       expect(() => config.resetAll(), throwsStateError);
 
       // flush() is a no-op after dispose.
       await config.flush();
+    });
+
+    for (final saveDefaults in [false, true]) {
+      test(
+        'tracks ConfigGroup.isDefault and TypedConfig.isDefault across nested groups '
+        '(saveDefaults=$saveDefaults)',
+        () {
+          final config = trackConfig(
+            TypedConfig.inMemory(
+              create: BasicConfig.new,
+              saveDefaultValues: saveDefaults,
+            ),
+          );
+
+          expect(config.isDefault, isTrue);
+          expect(config.audio.isDefault, isTrue);
+          expect(config.audio.equalizer.isDefault, isTrue);
+
+          // Leaf change propagates up through parent group and root config.
+          config.audio.equalizer.bass.value = 3.0;
+          expect(config.audio.equalizer.isDefault, isFalse);
+          expect(config.audio.isDefault, isFalse);
+          expect(config.isDefault, isFalse);
+
+          // Setting back to default directly (not only reset()) restores isDefault.
+          config.audio.equalizer.bass.value = 0.0;
+          expect(config.audio.equalizer.isDefault, isTrue);
+          expect(config.audio.isDefault, isTrue);
+          expect(config.isDefault, isTrue);
+
+          // Root-only modification does not affect child groups.
+          config.nickname.value = null;
+          expect(config.isDefault, isFalse);
+          expect(config.audio.isDefault, isTrue);
+
+          config.resetAll();
+          expect(config.isDefault, isTrue);
+        },
+      );
+    }
+
+    test('exports deep-copied JSON snapshots via toJson() on TypedConfig and ConfigGroup', () {
+      final config = trackConfig(
+        TypedConfig.inMemory(
+          create: BasicConfig.new,
+          schemaVersion: 2,
+          initialData: const {
+            TypedConfig.schemaVersionKey: 5, // newer version preserved
+            'username': 'alice',
+            'retries': 'corrupt',
+            'audio': {'volume': 0.5},
+          },
+        ),
+      );
+
+      // includeDefaults: false returns a deep copy of raw stored state.
+      final stored = config.toJson();
+      expect(
+        stored,
+        equals({
+          TypedConfig.schemaVersionKey: 5,
+          'username': 'alice',
+          'retries': 'corrupt',
+          'audio': {'volume': 0.5},
+        }),
+      );
+      expect(config.audio.toJson(), equals({'volume': 0.5}));
+      expect(config.audio.equalizer.toJson(), isEmpty);
+
+      // Mutating returned snapshot does not leak into config state.
+      stored['username'] = 'mutated';
+      (stored['audio'] as Map)['volume'] = 0.0;
+      expect(config.username.value, equals('alice'));
+      expect(config.audio.volume.value, equals(0.5));
+
+      // includeDefaults: true exports full schema with effective/validated values and schemaVersion.
+      final full = config.toJson(includeDefaults: true);
+      expect(full.keys.first, equals(TypedConfig.schemaVersionKey));
+      expect(full[TypedConfig.schemaVersionKey], equals(5));
+      expect(full['username'], equals('alice'));
+      expect(full['retries'], equals(3)); // fallback effective default
+      expect(full['theme'], equals('system'));
+      expect(full['origin'], equals({'x': 0, 'y': 0}));
+      expect(
+        full['audio'],
+        equals({
+          'volume': 0.5,
+          'muted': false,
+          'equalizer': {'bass': 0.0, 'treble': 0.0},
+        }),
+      );
+      expect(config.audio.toJson(includeDefaults: true), equals(full['audio']));
+      expect(
+        config.audio.equalizer.toJson(includeDefaults: true),
+        equals({'bass': 0.0, 'treble': 0.0}),
+      );
+
+      // Snapshot is JSON-encodable and round-trips cleanly into TypedConfig.inMemory.
+      final decoded = jsonDecode(jsonEncode(full)) as Map<String, dynamic>;
+      final restored = trackConfig(
+        TypedConfig.inMemory(create: BasicConfig.new, initialData: decoded),
+      );
+      expect(restored.username.value, equals('alice'));
+      expect(restored.audio.volume.value, equals(0.5));
+
+      // includeDefaults: true preserves exact schema declaration order (including interleaved groups).
+      final interleaved = trackConfig(TypedConfig.inMemory(create: _InterleavedGroupConfig.new));
+      expect(
+        interleaved.toJson(includeDefaults: true).keys.toList(),
+        equals([TypedConfig.schemaVersionKey, 'firstGroup', 'middleEntry', 'lastGroup']),
+      );
+
+      // Corrupted non-map group parent returns {} for includeDefaults: false.
+      final corruptGroup = trackConfig(
+        TypedConfig.inMemory(
+          create: BasicConfig.new,
+          initialData: const {'audio': 'not-a-map'},
+        ),
+      );
+      expect(corruptGroup.audio.toJson(), isEmpty);
+      expect(corruptGroup.audio.toJson(includeDefaults: true)['volume'], equals(0.75));
+    });
+  });
+
+  group('Validation & normalization (validate & normalize)', () {
+    test('normalizes defaults, writes, and reads (including int->double coercion and streams)',
+        () async {
+      final config = trackConfig(
+        TypedConfig.inMemory(
+          create: _ValidatedConfig.new,
+          saveDefaultValues: true,
+          initialData: const {
+            'volume': 2, // JSON int coerced to double then clamped to 1.0
+            'optionalTag': '  trimmed  ',
+            'bounds': {'x': 250, 'y': 50},
+          },
+        ),
+      );
+
+      // Default value is normalized on setup and persisted normalized when saveDefaultValues: true.
+      expect(config.label.defaultValue, equals('default'));
+      expect(config.label.value, equals('default'));
+      expect(config.toJson()['label'], equals('default'));
+
+      // Stored values are normalized on read.
+      expect(config.volume.value, equals(1.0));
+      expect(config.optionalTag.value, equals('trimmed'));
+      expect(config.bounds.value, equals(const Point(100, 50)));
+
+      // Programmatic writes normalize before persisting and deduplicate normalized no-ops.
+      final volumeEvents = <double>[];
+      trackSub(config.volume.changes.listen(volumeEvents.add));
+
+      config.volume.value = 1.5; // normalizes to 1.0 (already current) -> no event
+      await pumpEventQueue();
+      expect(volumeEvents, isEmpty);
+
+      config.volume.value = -0.4; // normalizes to 0.0
+      await pumpEventQueue();
+      expect(config.volume.value, equals(0.0));
+      expect(config.toJson()['volume'], equals(0.0));
+      expect(volumeEvents, equals([0.0]));
+
+      config.label.value = '  custom  ';
+      expect(config.label.value, equals('custom'));
+      expect(config.toJson()['label'], equals('custom'));
+
+      config.optionalTag.value = null;
+      expect(config.optionalTag.value, isNull);
+    });
+
+    test('enforces validate on writes (ArgumentError) and falls back silently on invalid reads',
+        () {
+      final events = EventLog();
+      final config = trackConfig(
+        TypedConfig.inMemory(
+          create: _ValidatedConfig.new,
+          initialData: const {
+            'port': -1,
+            'label': '   ', // trims to '' -> fails validate -> falls back to 'default'
+            'bounds': {'x': 0, 'y': 10}, // x == 0 fails validate -> falls back to Point(1, 1)
+            'recent': ['a', 'b', 'c', 'd'], // length > 3 fails validate
+            'limits': {'max': -5}, // <= 0 fails validate
+          },
+          onError: events.onError,
+        ),
+      );
+
+      // Invalid stored values fall back silently to defaults without reporting onError.
+      expect(config.port.value, equals(8080));
+      expect(config.port.isDefault, isTrue);
+      expect(config.label.value, equals('default'));
+      expect(config.bounds.value, equals(const Point(1, 1)));
+      expect(config.recent.value, isEmpty);
+      expect(config.limits.value, equals({'max': 10}));
+      expect(events.errors, isEmpty);
+
+      // toJson(includeDefaults: true) exports the effective validated values.
+      final exported = config.toJson(includeDefaults: true);
+      expect(exported['port'], equals(8080));
+      expect(exported['recent'], isEmpty);
+      expect(exported['limits'], equals({'max': 10}));
+
+      // Invalid programmatic writes throw ArgumentError without mutating stored state.
+      config.port.value = 3000;
+      expect(() => config.port.value = 0, throwsArgumentError);
+      expect(() => config.port.value = 70000, throwsArgumentError);
+      expect(config.port.value, equals(3000));
+
+      expect(() => config.label.value = '   ', throwsArgumentError);
+      expect(() => config.bounds.value = const Point(0, 5), throwsArgumentError);
+      expect(() => config.recent.value = ['1', '2', '3', '4'], throwsArgumentError);
+      expect(() => config.limits.value = const {}, throwsArgumentError);
+      expect(() => config.limits.value = const {'a': 0}, throwsArgumentError);
+
+      // Disposed configs throw StateError before running validate/normalize.
+      config.dispose();
+      expect(() => config.port.value = -1, throwsStateError);
+    });
+
+    test('reports throwing validator on untrusted read once per corrupt value and recovers', () {
+      final events = EventLog();
+      final config = trackConfig(
+        TypedConfig.inMemory(
+          create: _ValidatedConfig.new,
+          initialData: const {'throwingValidator': ':::invalid-uri'},
+          onError: events.onError,
+        ),
+      );
+
+      expect(config.throwingValidator.value, equals('https://example.com'));
+      expect(config.throwingValidator.value, equals('https://example.com'));
+      expect(events.errors, hasLength(1));
+      expect(events.errors.single.$1, isA<FormatException>());
+
+      config.throwingValidator.value = 'https://dart.dev';
+      expect(config.throwingValidator.value, equals('https://dart.dev'));
+      expect(events.errors, hasLength(1));
     });
   });
 }

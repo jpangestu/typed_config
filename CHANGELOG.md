@@ -1,3 +1,12 @@
+## 0.3.1
+
+- Added `isDefault` and `toJson({bool includeDefaults = false})` to `TypedConfig` and `ConfigGroup`.
+- Added `ConfigEntry.update()` for deriving updated values from current state (especially unmodifiable lists and maps).
+- Added optional `validate` (on `define()`, `defineList()`, and `defineMap()`) and `normalize` (on `define()`).
+- Fixed `defineMap()` cache invalidation on unrelated writes and streamlined internal builder/engine logic.
+- Updated `README.md` and `example/typed_config_example.dart` to cover the new APIs.
+
+
 ## 0.3.0
 
 ### Breaking Changes

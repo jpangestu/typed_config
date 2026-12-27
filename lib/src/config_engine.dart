@@ -64,7 +64,8 @@ final class ConfigEngine {
 
   bool get _hasUnsavedChanges => _writeRevision != _flushedRevision;
 
-  void _ensureNotDisposed() {
+  /// Throws a [StateError] if this engine has been disposed.
+  void ensureNotDisposed() {
     if (_isDisposed) {
       throw StateError('Cannot modify configuration after dispose() has been called.');
     }
@@ -118,7 +119,7 @@ final class ConfigEngine {
 
   /// Writes a deep copy of [value] at [keyPath] and schedules a debounced save.
   void write(List<String> keyPath, dynamic value) {
-    _ensureNotDisposed();
+    ensureNotDisposed();
     if (keyPath.isEmpty) return;
 
     final copiedValue = deepCopyJsonValue(value);
@@ -137,7 +138,7 @@ final class ConfigEngine {
 
   /// Ensures that [key] is the very first entry in the root JSON map with [value].
   void writeFirst(String key, dynamic value) {
-    _ensureNotDisposed();
+    ensureNotDisposed();
     final copiedValue = deepCopyJsonValue(value);
 
     // If it's already the first key and has the exact value, nothing to do.
@@ -162,13 +163,13 @@ final class ConfigEngine {
 
   /// Marks the in-memory cache as modified so the next [flush] persists it to disk.
   void markDirty() {
-    _ensureNotDisposed();
+    ensureNotDisposed();
     _writeRevision++;
   }
 
   /// Caches and writes the default value for [keyPath] when [saveDefaultValues] is `true`.
   void writeDefault(List<String> keyPath, dynamic encodedDefault) {
-    _ensureNotDisposed();
+    ensureNotDisposed();
     if (!saveDefaultValues || keyPath.isEmpty) return;
 
     final copiedDefault = deepCopyJsonValue(encodedDefault);
@@ -182,7 +183,7 @@ final class ConfigEngine {
 
   /// Removes the entry at [keyPath], pruning any ancestor maps that become empty.
   void remove(List<String> keyPath) {
-    _ensureNotDisposed();
+    ensureNotDisposed();
     if (keyPath.isEmpty) return;
 
     final parents = <Map<dynamic, dynamic>>[];
@@ -212,7 +213,7 @@ final class ConfigEngine {
 
   /// Resets all entries to defaults when [saveDefaultValues] is `true`, or clears them otherwise.
   void resetAll(String schemaVersionKey) {
-    _ensureNotDisposed();
+    ensureNotDisposed();
     _inMemoryCache
       ..clear()
       ..[schemaVersionKey] = schemaVersion;
@@ -229,7 +230,7 @@ final class ConfigEngine {
   /// Resets all entries under [keyPath] to defaults when [saveDefaultValues] is `true`, or removes
   /// the group subtree from storage otherwise.
   void resetGroup(List<String> keyPath) {
-    _ensureNotDisposed();
+    ensureNotDisposed();
     if (keyPath.isEmpty) return;
 
     if (saveDefaultValues) {

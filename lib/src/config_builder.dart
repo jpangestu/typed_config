@@ -1,7 +1,5 @@
 part of 'typed_config.dart';
 
-enum _KeyKind { entry, group }
-
 /// A config construction context passed to [TypedConfig] constructors.
 ///
 /// Used during application setup to declare strongly-typed [ConfigEntry] instances and organized
@@ -12,13 +10,24 @@ final class ConfigBuilder {
   // Hierarchical key path segments prepended to entries defined in this builder.
   final List<String> _prefixPath;
 
-  final Map<String, _KeyKind> _definedKeys = {};
+  final Map<String, Object> _children = {};
 
   ConfigBuilder._({
     required ConfigEngine engine,
     required List<String> prefixPath,
   })  : _prefixPath = prefixPath,
         _engine = engine;
+
+  bool get _isAllDefault => _children.values.every(
+        (child) => child is ConfigGroup ? child.isDefault : (child as ConfigEntry).isDefault,
+      );
+
+  Map<String, dynamic> _toJsonWithDefaults() => {
+        for (final child in _children.entries)
+          child.key: child.value is ConfigGroup
+              ? (child.value as ConfigGroup).toJson(includeDefaults: true)
+              : deepCopyJsonValue((child.value as ConfigEntry)._encodedValue),
+      };
 
   void _validateKey(String key, {required String parameterName}) {
     if (key.trim().isEmpty) {
@@ -33,13 +42,14 @@ final class ConfigBuilder {
       );
     }
 
-    final existing = _definedKeys[key];
+    final existing = _children[key];
     if (existing != null) {
+      final kind = existing is ConfigGroup ? 'group' : 'entry';
       final fullPath = [..._prefixPath, key];
       throw ArgumentError.value(
         key,
         parameterName,
-        'collides with an already defined ${existing.name} at path $fullPath',
+        'collides with an already defined $kind at path $fullPath',
       );
     }
   }
@@ -112,12 +122,24 @@ final class ConfigBuilder {
     T defaultValue, {
     T Function(dynamic json)? fromJson,
     dynamic Function(T value)? toJson,
+    bool Function(T value)? validate,
+    T Function(T value)? normalize,
   }) {
     _validateKey(key, parameterName: 'key');
 
+    final effectiveDefault =
+        normalize != null ? _deepUnmodifiable<T>(normalize(defaultValue)) : defaultValue;
+    if (validate != null && !validate(effectiveDefault)) {
+      throw ArgumentError.value(
+        defaultValue,
+        'defaultValue',
+        'failed validation for key "$key"',
+      );
+    }
+
     final keyPath = [..._prefixPath, key];
     final dynamic encodedDefault =
-        defaultValue != null && toJson != null ? toJson(defaultValue) : defaultValue;
+        effectiveDefault != null && toJson != null ? toJson(effectiveDefault) : effectiveDefault;
 
     if (_engine.saveDefaultValues) {
       _engine.writeDefault(keyPath, encodedDefault);
@@ -125,15 +147,17 @@ final class ConfigBuilder {
       validateJsonValue(encodedDefault);
     }
 
-    _definedKeys[key] = _KeyKind.entry;
-
-    return ConfigEntry._(
+    final entry = ConfigEntry._(
       keyPath: keyPath,
-      defaultValue: defaultValue,
+      defaultValue: effectiveDefault,
       engine: _engine,
       fromJson: fromJson,
       toJson: toJson,
+      validate: validate,
+      normalize: normalize,
     );
+    _children[key] = entry;
+    return entry;
   }
 
   /// Defines a strongly-typed configuration entry.
@@ -149,15 +173,24 @@ final class ConfigBuilder {
   /// to and from JSON. Custom classes should override `==` and `hashCode` so
   /// [ConfigEntry.isDefault] and [ConfigEntry.changes] deduplication work accurately.
   ///
+  /// Provide [normalize] to clamp or canonicalize values (for example `(v) => v.clamp(0.0, 1.0)`
+  /// or `(v) => v.trim()`) before validation on default setup, reads, and writes.
+  ///
+  /// Provide [validate] to enforce domain constraints (for example `(v) => v >= 1 && v <= 65535`).
+  /// Invalid programmatic writes throw an [ArgumentError], while invalid stored values fall back
+  /// to [defaultValue] on read.
+  ///
   /// For non-nullable collections or enums, use [defineList], [defineMap], or [defineEnum].
   ///
   /// Throws an [ArgumentError] if [key] is empty, reserved (`schemaVersion` at root), duplicated at
-  /// this level, or if [T] is unsupported without converters.
+  /// this level, if [T] is unsupported without converters, or if [defaultValue] fails [validate].
   ConfigEntry<T> define<T>(
     String key,
     T defaultValue, {
     T Function(dynamic json)? fromJson,
     dynamic Function(T value)? toJson,
+    bool Function(T value)? validate,
+    T Function(T value)? normalize,
   }) {
     if ((fromJson == null) != (toJson == null)) {
       throw ArgumentError(
@@ -204,6 +237,8 @@ final class ConfigBuilder {
       defaultValue,
       fromJson: fromJson,
       toJson: toJson,
+      validate: validate,
+      normalize: normalize,
     );
   }
 
@@ -272,12 +307,16 @@ final class ConfigBuilder {
   ///   itemToJson: (user) => user.toJson(),
   /// );
   /// ```
+  /// Provide [validate] to enforce collection-level constraints (for example maximum length).
+  /// Invalid defaults or programmatic writes throw an [ArgumentError], while invalid stored lists
+  /// fall back to [defaultValue] on read.
   ConfigEntry<List<T>> defineList<T>(
     String key,
     List<T> defaultValue, {
     Iterable<T>? enumValues,
     T Function(dynamic json)? itemFromJson,
     dynamic Function(T value)? itemToJson,
+    bool Function(List<T> value)? validate,
   }) {
     final isEnum = T != Null && <T>[] is List<Enum?>;
 
@@ -358,6 +397,7 @@ final class ConfigBuilder {
           : isEnum
               ? (list) => [for (final e in list) (e as Enum?)?.name]
               : null,
+      validate: validate,
     );
   }
 
@@ -395,6 +435,9 @@ final class ConfigBuilder {
   ///   valueToJson: (p) => p.toJson(),
   /// );
   /// ```
+  /// Provide [validate] to enforce map-level constraints (for example maximum size). Invalid
+  /// defaults or programmatic writes throw an [ArgumentError], while invalid stored maps fall back
+  /// to [defaultValue] on read.
   ConfigEntry<Map<K, V>> defineMap<K, V>(
     String key,
     Map<K, V> defaultValue, {
@@ -402,6 +445,7 @@ final class ConfigBuilder {
     Iterable<V>? enumValues,
     V Function(dynamic json)? valueFromJson,
     dynamic Function(V value)? valueToJson,
+    bool Function(Map<K, V> value)? validate,
   }) {
     final isEnumKey = <K>[] is List<Enum>;
     final isEnumValue = V != Null && <V>[] is List<Enum?>;
@@ -526,6 +570,7 @@ final class ConfigBuilder {
             v == null ? null : (valueToJson != null ? valueToJson(v) : (v is Enum ? v.name : v));
         return MapEntry(jsonKey, jsonValue);
       }),
+      validate: validate,
     );
   }
 
@@ -542,9 +587,10 @@ final class ConfigBuilder {
   /// ```
   G group<G extends ConfigGroup>(String name, G Function(ConfigBuilder builder) create) {
     _validateKey(name, parameterName: 'name');
-    _definedKeys[name] = _KeyKind.group;
 
-    return create(ConfigBuilder._(engine: _engine, prefixPath: [..._prefixPath, name]));
+    final subGroup = create(ConfigBuilder._(engine: _engine, prefixPath: [..._prefixPath, name]));
+    _children[name] = subGroup;
+    return subGroup;
   }
 }
 
@@ -552,6 +598,8 @@ final class ConfigBuilder {
 ///
 /// [ConfigEntry] represents a leaf node in the configuration tree.
 final class ConfigEntry<T> {
+  static const _noError = Object();
+
   // Hierarchical sequence of keys identifying this entry in storage.
   final List<String> _keyPath;
 
@@ -564,8 +612,14 @@ final class ConfigEntry<T> {
   // Optional converter from type T to JSON-serializable values.
   final dynamic Function(T value)? _toJson;
 
+  // Optional value validator; rejects invalid writes and falls back to defaultValue on read.
+  final bool Function(T value)? _validate;
+
+  // Optional value normalizer applied on default setup, reads, and writes before validation.
+  final T Function(T value)? _normalize;
+
   final ConfigEngine _engine;
-  Object? _lastFromJsonErrorValue;
+  Object? _lastReadErrorValue = _noError;
 
   ConfigEntry._({
     required List<String> keyPath,
@@ -573,55 +627,93 @@ final class ConfigEntry<T> {
     required ConfigEngine engine,
     T Function(dynamic)? fromJson,
     dynamic Function(T)? toJson,
+    bool Function(T)? validate,
+    T Function(T)? normalize,
   })  : _toJson = toJson,
         _fromJson = fromJson,
+        _validate = validate,
+        _normalize = normalize,
         _keyPath = keyPath,
         _engine = engine;
 
+  dynamic get _encodedValue {
+    final current = value;
+    return current != null && _toJson != null ? _toJson(current) : current;
+  }
+
   /// The current value of this configuration setting.
   ///
-  /// Returns the in-memory cached value, or [defaultValue] if unset. For nullable entries
-  /// (`ConfigEntry<T?>`), an explicit stored `null` returns `null` rather than [defaultValue].
+  /// Returns the in-memory cached value (applying any configured normalizer and falling back to
+  /// [defaultValue] if unset, corrupt, or failing validation). For nullable entries
+  /// (`ConfigEntry<T?>`), an explicit stored `null` is preserved rather than falling back to
+  /// [defaultValue].
   ///
-  /// Updating this property writes to memory immediately and schedules a debounced disk save.
+  /// Updating this property normalizes and validates the new value, writes to memory immediately,
+  /// and schedules a debounced disk save. Throws an [ArgumentError] if validation fails or the
+  /// value cannot be stored in JSON, or a [StateError] if the configuration has been disposed.
   T get value {
     final keyValue = _engine.read(_keyPath);
-    if (keyValue == null) {
-      _lastFromJsonErrorValue = null;
-      if (null is T && _engine.containsKey(_keyPath)) return null as T;
+    if (keyValue == null && !(null is T && _engine.containsKey(_keyPath))) {
+      _lastReadErrorValue = _noError;
       return defaultValue;
     }
-    if (_fromJson != null) {
-      try {
-        final decoded = _fromJson(keyValue);
-        _lastFromJsonErrorValue = null;
-        return decoded;
-      } catch (e, s) {
-        if (!identical(_lastFromJsonErrorValue, keyValue)) {
-          _lastFromJsonErrorValue = keyValue;
-          _engine.reportError(
-            'Failed to deserialize entry at $_keyPath: $e',
-            e,
-            s,
-          );
-        }
+
+    // Fast path for unguarded scalar/raw reads (no converter, normalizer, or validator).
+    if (_fromJson == null && _normalize == null && _validate == null) {
+      _lastReadErrorValue = _noError;
+      if (keyValue == null) return null as T;
+      if (keyValue is T) return _deepUnmodifiable<T>(keyValue);
+      if (_isDouble<T>() && keyValue is num) return keyValue.toDouble() as T;
+      return defaultValue;
+    }
+
+    try {
+      final T decoded;
+      if (keyValue == null) {
+        decoded = null as T;
+      } else if (_fromJson != null) {
+        decoded = _fromJson(keyValue);
+      } else if (keyValue is T) {
+        decoded = keyValue;
+      } else if (_isDouble<T>() && keyValue is num) {
+        // Coerce JSON integers (e.g. 2) to double for double / double? entries.
+        decoded = keyValue.toDouble() as T;
+      } else {
+        _lastReadErrorValue = _noError;
         return defaultValue;
       }
-    }
-    if (keyValue is T) return _deepUnmodifiable<T>(keyValue);
 
-    // At this point, the only valid case left is when T is double or double? but the value
-    // was decoded as an integer (e.g. 2 instead of 2.0), so we coerce it to double.
-    if (_isDouble<T>() && keyValue is num) {
-      return keyValue.toDouble() as T;
+      final normalized = _normalize != null ? _normalize(decoded) : decoded;
+      final isValid = _validate == null || _validate(normalized);
+      _lastReadErrorValue = _noError;
+      if (!isValid) return defaultValue;
+      return _fromJson == null ? _deepUnmodifiable<T>(normalized) : normalized;
+    } catch (e, s) {
+      if (!identical(_lastReadErrorValue, keyValue)) {
+        _lastReadErrorValue = keyValue;
+        _engine.reportError('Failed to read entry at $_keyPath: $e', e, s);
+      }
+      return defaultValue;
     }
-
-    return defaultValue;
   }
 
   set value(T newValue) {
-    final dynamic encodedValue = newValue != null && _toJson != null ? _toJson(newValue) : newValue;
+    _engine.ensureNotDisposed();
+    final normalized = _normalize != null ? _normalize(newValue) : newValue;
+    if (_validate != null && !_validate(normalized)) {
+      throw ArgumentError.value(newValue, 'value', 'failed validation for entry $_keyPath');
+    }
+    final dynamic encodedValue =
+        normalized != null && _toJson != null ? _toJson(normalized) : normalized;
     _engine.write(_keyPath, encodedValue);
+  }
+
+  /// Updates this entry's [value] by applying [updater] to its current value.
+  ///
+  /// Shorthand for `entry.value = updater(entry.value)`, particularly useful for updating
+  /// unmodifiable lists and maps (e.g. `entry.update((list) => [...list, newItem])`).
+  void update(T Function(T current) updater) {
+    value = updater(value);
   }
 
   /// Reverts this entry back to [defaultValue].

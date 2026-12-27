@@ -65,7 +65,7 @@ final class const WorkspaceBookmark(final String name, final String path) {
 
 /// Nested sub-group: 'ui.editor.*'
 final class EditorConfig(super.builder) extends ConfigGroup {
-  final tabSize = builder.define('tabSize', 2);
+  final tabSize = builder.define('tabSize', 2, validate: (v) => v >= 1 && v <= 16);
   final wordWrap = builder.define('wordWrap', true);
 }
 
@@ -75,7 +75,7 @@ final class UiConfig(super.builder) extends ConfigGroup {
   final themeMode = builder.defineEnum('themeMode', ThemeMode.system, values: ThemeMode.values);
   final accentTheme = builder.defineEnum<ThemeMode?>('accentTheme', null, values: ThemeMode.values);
   final compactMode = builder.define('compactMode', false);
-  final fontScale = builder.define('fontScale', 1.0);
+  final fontScale = builder.define('fontScale', 1.0, normalize: (v) => v.clamp(0.5, 2.0));
 
   // Nested sub-group inside a group
   final editor = builder.group('editor', EditorConfig.new);
@@ -96,8 +96,12 @@ final class AppConfig(super.builder) extends TypedConfig {
     toJson: (size) => size.toJson(),
   );
 
-  // List entries: scalars, enums, and custom objects
-  final recentFiles = builder.defineList<String>('recentFiles', const <String>[]);
+  // List entries: scalars (with validation), enums, and custom objects
+  final recentFiles = builder.defineList<String>(
+    'recentFiles',
+    const <String>[],
+    validate: (list) => list.length <= 10,
+  );
   final enabledLogLevels = builder.defineList<LogLevel>('enabledLogLevels', const [
     LogLevel.warn,
     LogLevel.error,
@@ -208,6 +212,10 @@ Future<void> main() async {
     );
     print('   - Enabled Log Levels: ${appConfig.enabledLogLevels.value}');
     print('   - Theme Opacity: ${appConfig.themeOpacity.value}');
+    print(
+      '   - Group/Root isDefault: appConfig=${appConfig.isDefault}, '
+      'ui=${appConfig.ui.isDefault}, ui.editor=${appConfig.ui.editor.isDefault}',
+    );
 
     // Nullable entries distinguish an absent key (returns default) from an explicit null
     appConfig.nickname.value = null;
@@ -233,7 +241,7 @@ Future<void> main() async {
       print('   -> [Stream Event] language updated to: $newLang');
     });
 
-    // ------ 5. Updating scalars, enums, custom objects & unmodifiable collections ----------------
+    // ------ 5. Updating scalars, normalize/validate, custom objects & collections ----------------
     print('\n5. Updating settings programmatically...');
     appConfig.ui.themeMode.value = ThemeMode.light;
     appConfig.ui.accentTheme.value = ThemeMode.dark;
@@ -242,26 +250,35 @@ Future<void> main() async {
     appConfig.ui.editor.wordWrap.value = false;
     appConfig.windowSize.value = const WindowSize(1920, 1080);
 
-    // Lists and maps returned by .value are unmodifiable; assign a new collection to update
-    appConfig.recentFiles.value = [...appConfig.recentFiles.value, '/docs/report.pdf'];
-    appConfig.enabledLogLevels.value = [...appConfig.enabledLogLevels.value, LogLevel.info];
+    // normalize clamps out-of-range writes before persisting (0.5..2.0)
+    appConfig.ui.fontScale.value = 3.5;
+    print('   - ui.fontScale after writing 3.5 (normalized): ${appConfig.ui.fontScale.value}');
+    appConfig.ui.fontScale.value = 1.25;
+
+    // validate rejects invalid programmatic writes with ArgumentError
+    try {
+      appConfig.ui.editor.tabSize.value = 0;
+    } on ArgumentError catch (e) {
+      print('   - Rejected invalid ui.editor.tabSize=0: $e');
+    }
+
+    // Lists and maps returned by .value are unmodifiable; use .update() or assign a new collection
+    appConfig.recentFiles.update((list) => [...list, '/docs/report.pdf']);
+    appConfig.enabledLogLevels.update((list) => [...list, LogLevel.info]);
     appConfig.bookmarks.value = const [
       WorkspaceBookmark('Core', '/workspace/core'),
       WorkspaceBookmark('Docs', '/workspace/docs'),
     ];
-    appConfig.shortcuts.value = {...appConfig.shortcuts.value, 'save': 'Ctrl+Shift+S'};
-    appConfig.themeOpacity.value = {...appConfig.themeOpacity.value, ThemeMode.light: 1.0};
-    appConfig.moduleLogLevels.value = {
-      ...appConfig.moduleLogLevels.value,
-      'storage': LogLevel.debug,
-    };
+    appConfig.shortcuts.update((map) => {...map, 'save': 'Ctrl+Shift+S'});
+    appConfig.themeOpacity.update((map) => {...map, ThemeMode.light: 1.0});
+    appConfig.moduleLogLevels.update((map) => {...map, 'storage': LogLevel.debug});
     appConfig.pinnedWorkspaces.value = const {1: WorkspaceBookmark('Primary', '/workspace/app')};
 
     // Let queued stream events print before the next step
     await Future<void>.delayed(Duration.zero);
 
-    // ------ 6. Individual reset(), scoped group.resetAll(), and flush() --------------------------
-    print('\n6. Resetting an entry and a scoped sub-group, then flushing to disk...');
+    // ------ 6. Resetting, toJson() snapshots, and flush() ----------------------------------------
+    print('\n6. Resetting an entry and a scoped sub-group, exporting toJson(), then flushing...');
     appConfig.ui.compactMode.reset();
     print('   - ui.compactMode after reset(): ${appConfig.ui.compactMode.value}');
 
@@ -269,9 +286,19 @@ Future<void> main() async {
     appConfig.ui.editor.resetAll();
     print(
       '   - ui.editor after ui.editor.resetAll(): '
-      'tabSize=${appConfig.ui.editor.tabSize.value}, wordWrap=${appConfig.ui.editor.wordWrap.value}',
+      'tabSize=${appConfig.ui.editor.tabSize.value}, wordWrap=${appConfig.ui.editor.wordWrap.value} '
+      '(isDefault: ${appConfig.ui.editor.isDefault})',
     );
-    print('   - ui.themeMode remains unchanged: ${appConfig.ui.themeMode.value}');
+    print(
+      '   - ui.themeMode remains unchanged: ${appConfig.ui.themeMode.value} '
+      '(ui.isDefault: ${appConfig.ui.isDefault})',
+    );
+
+    // Export deep-copied JSON snapshots (stored-only or full resolved config with defaults)
+    final storedSnapshot = appConfig.toJson();
+    final uiFullSnapshot = appConfig.ui.toJson(includeDefaults: true);
+    print('   - appConfig.toJson() keys (stored only): ${storedSnapshot.keys.toList()}');
+    print('   - appConfig.ui.toJson(includeDefaults: true): $uiFullSnapshot');
 
     await appConfig.flush();
     final diskContent = jsonDecode(await configFile.readAsString()) as Map<String, dynamic>;

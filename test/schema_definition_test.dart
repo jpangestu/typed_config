@@ -481,6 +481,36 @@ void main() {
       );
     }
 
+    test('rejects defaultValue that fails validate (after normalize)', () {
+      expect(
+        () => _buildInMemory((b) => b.define('badPort', -1, validate: (v) => v >= 1)),
+        throwsArgumentError,
+      );
+      expect(
+        () => _buildInMemory(
+          (b) => b.define(
+            'blankAfterTrim',
+            '   ',
+            normalize: (v) => v.trim(),
+            validate: (v) => v.isNotEmpty,
+          ),
+        ),
+        throwsArgumentError,
+      );
+      expect(
+        () => _buildInMemory(
+          (b) => b.defineList<String>('tooLong', ['a', 'b'], validate: (l) => l.length <= 1),
+        ),
+        throwsArgumentError,
+      );
+      expect(
+        () => _buildInMemory(
+          (b) => b.defineMap<String, int>('emptyMap', const {}, validate: (m) => m.isNotEmpty),
+        ),
+        throwsArgumentError,
+      );
+    });
+
     test(
       'cleans up without leaving files or leaked timers when create() throws on initialize',
       () async {

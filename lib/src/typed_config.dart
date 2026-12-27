@@ -32,6 +32,29 @@ abstract base class ConfigGroup {
   /// Creates a configuration group bound to [builder].
   ConfigGroup(this.builder);
 
+  /// Whether all entries within this group (and its nested sub-groups) currently hold their
+  /// default values.
+  bool get isDefault => builder._isAllDefault;
+
+  /// Returns a JSON-serializable map snapshot of this group's configuration.
+  ///
+  /// When [includeDefaults] is `false` (the default), returns a deep copy of the currently stored
+  /// subtree for this group (or an empty map if no entries in this group are stored). When `true`,
+  /// returns all defined entries and nested sub-groups with their current effective values
+  /// (including defaults).
+  ///
+  /// The returned map is a fresh copy; mutating it does not affect the configuration store.
+  Map<String, dynamic> toJson({bool includeDefaults = false}) {
+    if (!includeDefaults) {
+      final rawGroup = builder._engine.read(builder._prefixPath);
+      if (rawGroup is Map) {
+        return deepCopyJsonValue(rawGroup) as Map<String, dynamic>;
+      }
+      return <String, dynamic>{};
+    }
+    return builder._toJsonWithDefaults();
+  }
+
   /// Resets all entries within this group (and its nested sub-groups) back to their default
   /// values.
   ///
@@ -391,6 +414,28 @@ abstract base class TypedConfig {
 
   /// Whether [dispose] has been called on this configuration instance.
   bool get isDisposed => builder._engine.isDisposed;
+
+  /// Whether all entries in this configuration (and its nested groups) currently hold their
+  /// default values.
+  bool get isDefault => builder._isAllDefault;
+
+  /// Returns a JSON-serializable map snapshot of this configuration.
+  ///
+  /// When [includeDefaults] is `false` (the default), returns a deep copy of the currently stored
+  /// configuration map (matching what is persisted to disk). When `true`, returns all defined
+  /// entries and nested groups with their current effective values (including defaults and
+  /// [schemaVersionKey]).
+  ///
+  /// The returned map is a fresh copy; mutating it does not affect the configuration store.
+  Map<String, dynamic> toJson({bool includeDefaults = false}) {
+    if (!includeDefaults) {
+      return deepCopyJsonValue(builder._engine.raw) as Map<String, dynamic>;
+    }
+    return <String, dynamic>{
+      schemaVersionKey: builder._engine.read([schemaVersionKey]) ?? builder._engine.schemaVersion,
+      ...builder._toJsonWithDefaults(),
+    };
+  }
 
   /// Immediately persists all pending in-memory configuration changes to disk.
   Future<void> flush() async {
